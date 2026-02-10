@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 圖文編輯</title>
+
+  <!-- Existing project fonts -->
+  <link rel="stylesheet" href="fonts.css" />
+
+  <link rel="stylesheet" href="ai_editor.css" />
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-title">AI 圖文編輯</div>
+        <div class="brand-sub">讓 AI 先排版，再快速微調，一鍵輸出</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a class="link-btn" href="index.html" target="_blank" rel="noreferrer">開啟原本工具</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage">
+      <div id="drop-area" class="drop-area">
+        <div class="drop-title">拖曳背景圖到這裡</div>
+        <div class="drop-sub">或點擊選擇檔案</div>
+        <input id="bg-input" type="file" accept="image/*" />
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="canvas" width="1200" height="800"></canvas>
+      </div>
+
+      <div class="stage-footer">
+        <div class="meta" id="img-meta">尚未載入背景圖</div>
+        <div class="stage-actions">
+          <label class="chk">
+            <input id="show-guides" type="checkbox" checked />
+            顯示框線
+          </label>
+          <button class="btn" id="download-btn">下載 PNG</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section class="card">
+        <h2>文字</h2>
+        <textarea id="text-input" placeholder="輸入要放上去的文字（可多行）...">在人海中相遇，
+在時光裡相知，
+也在歲月的陪伴裡，
+確認了彼此的人生方向。</textarea>
+        <div class="row">
+          <input id="style-hint" class="input" placeholder="想要的感覺（例如：溫柔、正式、像海報、要很清楚）" />
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>AI</h2>
+        <div class="grid2">
+          <div>
+            <label class="label">本機伺服器</label>
+            <input id="server-url" class="input" value="http://127.0.0.1:8787" />
+          </div>
+          <div>
+            <label class="label">模式</label>
+            <select id="engine" class="input">
+              <option value="rules" selected>內建自動（不用金鑰）</option>
+              <option value="ollama">本機 AI（不用金鑰，但要先安裝）</option>
+              <option value="openai">雲端 AI（需要金鑰）</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label class="label">方案數量</label>
+            <select id="variant-count" class="input">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">模型名稱</label>
+            <input id="model" class="input" value="gpt-4o-mini" />
+          </div>
+        </div>
+        <div class="grid2" id="api-key-row">
+          <div style="grid-column: 1 / -1;">
+            <label class="label">金鑰（只在「雲端 AI」需要；只會送到本機 localhost）</label>
+            <input id="api-key" class="input" type="password" placeholder="可留空（改用環境變數 OPENAI_API_KEY）" />
+          </div>
+        </div>
+
+        <div class="row">
+          <button class="btn primary" id="ai-btn">AI 自動排版</button>
+          <button class="btn" id="ai-again-btn">再生成</button>
+          <button class="btn" id="ping-btn">測試連線</button>
+        </div>
+
+        <div class="msg" id="ai-msg"></div>
+      </section>
+
+      <section class="card">
+        <h2>結果</h2>
+        <div class="row">
+          <label class="label">選擇方案</label>
+          <select id="variant-select" class="input"></select>
+        </div>
+
+        <div class="split">
+          <div class="split-col">
+            <div class="subhead">圖層</div>
+            <div id="layers" class="layers"></div>
+          </div>
+          <div class="split-col">
+            <div class="subhead">微調</div>
+            <div class="fineprint">可直接用滑鼠拖曳文字框；這裡提供少量細調。</div>
+            <div class="form">
+              <div class="grid2">
+                <div>
+                  <label class="label">字體</label>
+                  <select id="fine-font" class="input"></select>
+                </div>
+                <div>
+                  <label class="label">顏色</label>
+                  <input id="fine-fill" class="input" type="color" value="#ffffff" />
+                </div>
+              </div>
+              <div class="grid2">
+                <div>
+                  <label class="label">大小（相對高度）</label>
+                  <input id="fine-size" class="input" type="number" step="0.005" min="0.01" max="0.2" value="0.06" />
+                </div>
+                <div>
+                  <label class="label">行距</label>
+                  <input id="fine-lh" class="input" type="number" step="0.1" min="0.8" max="3" value="1.2" />
+                </div>
+              </div>
+              <div class="grid2">
+                <div>
+                  <label class="label">描邊（比例）</label>
+                  <input id="fine-stroke" class="input" type="number" step="0.02" min="0" max="0.4" value="0" />
+                </div>
+                <div>
+                  <label class="label">描邊色</label>
+                  <input id="fine-stroke-c" class="input" type="color" value="#000000" />
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn" id="export-json-btn">匯出設定 JSON</button>
+                <button class="btn" id="reset-variant-btn">回到 AI 原始</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="needs-card" style="display:none;">
+        <h2>AI 建議新增功能</h2>
+        <div class="needs" id="needs"></div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Fonts list produced by update_web_tool.py -->
+  <script src="fonts.js"></script>
+  <script src="ai_editor.js"></script>
+</body>
+
+</html>
