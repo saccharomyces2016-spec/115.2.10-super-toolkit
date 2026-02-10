@@ -1,0 +1,285 @@
+/* Scoped Variables for the Editor Section */
+.integrated-editor-host {
+  --ie-bg: #0b1020;
+  --ie-card: rgba(255, 255, 255, 0.06);
+  --ie-text: rgba(255, 255, 255, 0.92);
+  --ie-muted: rgba(255, 255, 255, 0.65);
+  --ie-line: rgba(255, 255, 255, 0.12);
+  --ie-accent: #9ef3ff;
+  --ie-shadow: 0 10px 35px rgba(0, 0, 0, 0.35);
+  --ie-radius: 14px;
+
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  color: var(--ie-text);
+  background-color: var(--ie-bg);
+  /* Make sure the container itself is dark */
+  border-radius: 8px;
+  padding: 20px;
+  margin-top: 20px;
+}
+
+/* Reset box sizing within the host */
+.integrated-editor-host * {
+  box-sizing: border-box;
+}
+
+.ie-layout {
+  display: grid;
+  grid-template-columns: 1.25fr 0.9fr;
+  gap: 14px;
+}
+
+/* Stage Area */
+.ie-stage {
+  min-height: 600px;
+  border-radius: var(--ie-radius);
+  border: 1px solid var(--ie-line);
+  background: #0d1224;
+  /* Darker bg */
+  box-shadow: var(--ie-shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.ie-drop-hint {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 123, 255, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  pointer-events: none;
+  /* Let drops pass through if needed, but usually we toggle display */
+}
+
+/* Remove old drop area styles if unused, or keep for safety */
+
+.ie-canvas-wrap {
+  padding: 14px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  overflow: auto;
+  /* Pattern background */
+  background-image:
+    linear-gradient(45deg, #151926 25%, transparent 25%),
+    linear-gradient(-45deg, #151926 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #151926 75%),
+    linear-gradient(-45deg, transparent 75%, #151926 75%);
+  background-size: 20px 20px;
+}
+
+.ie-canvas-wrap canvas {
+  max-width: 100%;
+  height: auto;
+  box-shadow: 0 5px 20px rgba(0, 0, 0, 0.5);
+}
+
+.ie-footer {
+  border-top: 1px solid var(--ie-line);
+  padding: 10px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+/* Sidebar / Panel */
+.ie-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ie-card {
+  border-radius: var(--ie-radius);
+  border: 1px solid var(--ie-line);
+  background: var(--ie-card);
+  padding: 14px;
+}
+
+.ie-card h2 {
+  margin: 0 0 10px 0;
+  font-size: 16px;
+  color: #fff;
+  border-bottom: 1px solid var(--ie-line);
+  padding-bottom: 8px;
+}
+
+/* Form Elements */
+.ie-textarea {
+  width: 100%;
+  min-height: 80px;
+  resize: vertical;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ie-line);
+  background: rgba(0, 0, 0, 0.3);
+  color: white;
+  outline: none;
+}
+
+.ie-input,
+.ie-select {
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ie-line);
+  background: rgba(0, 0, 0, 0.3);
+  color: white;
+  outline: none;
+}
+
+.ie-btn {
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--ie-line);
+  background: rgba(255, 255, 255, 0.1);
+  color: white;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.ie-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: var(--ie-accent);
+}
+
+.ie-btn-primary {
+  background: linear-gradient(90deg, #007bff, #00d4ff);
+  border: none;
+}
+
+.ie-row {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.ie-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.ie-label {
+  display: block;
+  font-size: 12px;
+  color: var(--ie-muted);
+  margin-bottom: 4px;
+}
+
+.ie-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ie-muted);
+  user-select: none;
+}
+
+.ie-chk input[type="checkbox"] {
+  accent-color: #00d4ff;
+}
+
+/* Layers List */
+.ie-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+/* New Controls Styling */
+.ie-control-group {
+  margin-top: 15px;
+  padding: 10px;
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 8px;
+}
+
+.ie-label-row {
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: 4px;
+}
+
+.ie-color-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  padding: 5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ie-color-input {
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ie-color-label {
+  font-size: 12px;
+  color: #ddd;
+}
+
+.ie-icon-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ie-line);
+}
+
+.ie-icon-input span {
+  font-size: 14px;
+  color: var(--ie-muted);
+}
+
+.ie-icon-input input {
+  border: none;
+  background: none;
+  padding: 8px 0;
+}
+
+.ie-icon-btn {
+  background: none;
+  border: none;
+  color: white;
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.ie-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+
+/* Fix utility classes conflict */
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 900px) {
+  .ie-layout {
+    grid-template-columns: 1fr;
+  }
+}

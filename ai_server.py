@@ -2,14 +2,17 @@
 """
 Local server for the AI editor.
 
-Why this exists:
-- Browsers usually block calling AI APIs directly from local HTML files (CORS / security).
-- This server serves the static HTML and proxies AI requests on localhost.
+What it does:
+- Serves the static files (ai_editor.html, etc.) on localhost.
+- Provides /api/layout with 3 modes:
+  - rules: built-in auto layout (no key)
+  - ollama: local AI via Ollama (no key)
+  - openai: cloud AI (needs key)
 
 Usage:
-  OPENAI_API_KEY=... python3 ai_server.py
+  python3 ai_server.py
   python3 ai_server.py --port 8787
-  python3 ai_server.py --host 127.0.0.1 --port 8787
+  OPENAI_API_KEY=... python3 ai_server.py   # only if you use openai mode
 """
 
 from __future__ import annotations
@@ -156,6 +159,9 @@ def _pick_contrast_colors(mean_luma: float) -> tuple[str, str, str]:
     # Light background -> dark text.
     return ("#000000", "#FFFFFF", "rgba(255,255,255,0.35)")
 
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
 
 def build_rules_layout(*, request_data: dict) -> dict:
     """
@@ -230,38 +236,18 @@ def build_rules_layout(*, request_data: dict) -> dict:
         scored.append((score, mean, var, c))
     scored.sort(key=lambda t: t[0])
 
-    # Text size heuristic
-    compact = "".join(ch for ch in user_text if not ch.isspace())
-    n = len(compact)
-    if n <= 18:
-        font_size_rel = 0.085
-        line_height = 1.15
-    elif n <= 48:
-        font_size_rel = 0.062
-        line_height = 1.25
-    elif n <= 120:
-        font_size_rel = 0.050
-        line_height = 1.35
-    else:
-        font_size_rel = 0.040
-        line_height = 1.45
+    def _text_size_for(text: str) -> tuple[float, float]:
+        compact = "".join(ch for ch in text if not ch.isspace())
+        n = len(compact)
+        if n <= 18:
+            return (0.085, 1.15)
+        if n <= 48:
+            return (0.062, 1.25)
+        if n <= 120:
+            return (0.050, 1.35)
+        return (0.040, 1.45)
 
-    variants = []
-    used_ids: set[str] = set()
-    for i in range(variant_count):
-        if i < len(scored):
-            _, mean, var, cand = scored[i]
-        else:
-            mean, var, cand = global_mean, global_var, candidates[0]
-
-        # Avoid duplicates when scored list repeats (shouldn't, but safe).
-        if cand["id"] in used_ids:
-            for _, mean2, var2, cand2 in scored:
-                if cand2["id"] not in used_ids:
-                    mean, var, cand = mean2, var2, cand2
-                    break
-        used_ids.add(cand["id"])
-
+    def _style_from_stats(mean: float, var: float) -> tuple[str, str, dict, float, dict]:
         fill, stroke, panel_color = _pick_contrast_colors(mean)
 
         # Busy background -> add panel/stroke/shadow.
@@ -276,37 +262,175 @@ def build_rules_layout(*, request_data: dict) -> dict:
             stroke_w_rel = 0.00
             shadow = {"blurRel": 0.0, "color": "rgba(0,0,0,0.0)", "xRel": 0.0, "yRel": 0.0}
         elif var > 450:
-            panel = {"color": "rgba(0,0,0,0)", "paddingRel": 0.30, "radiusRel": 0.25, "borderWidthRel": 0.0, "borderColor": stroke}
+            panel = {
+                "color": "rgba(0,0,0,0)",
+                "paddingRel": 0.30,
+                "radiusRel": 0.25,
+                "borderWidthRel": 0.0,
+                "borderColor": stroke,
+            }
             stroke_w_rel = 0.10
             shadow = {"blurRel": 0.10, "color": "rgba(0,0,0,0.45)", "xRel": 0.08, "yRel": 0.08}
         else:
-            panel = {"color": "rgba(0,0,0,0)", "paddingRel": 0.25, "radiusRel": 0.25, "borderWidthRel": 0.0, "borderColor": stroke}
+            panel = {
+                "color": "rgba(0,0,0,0)",
+                "paddingRel": 0.25,
+                "radiusRel": 0.25,
+                "borderWidthRel": 0.0,
+                "borderColor": stroke,
+            }
             stroke_w_rel = 0.0
             shadow = {"blurRel": 0.0, "color": "rgba(0,0,0,0.0)", "xRel": 0.0, "yRel": 0.0}
+        return (fill, stroke, panel, float(stroke_w_rel), shadow)
 
-        layer = {
-            "type": "text",
-            "name": f"文字 {i + 1}",
-            "text": user_text,
-            "box": cand["box"],
-            "fontFamily": default_font,
-            "fontSizeRel": float(font_size_rel),
-            "align": cand.get("align") or "center",
-            "valign": "middle",
-            "lineHeight": float(line_height),
-            "letterSpacingRel": 0.0,
-            "fill": fill,
-            "strokeWidthRel": float(stroke_w_rel),
-            "strokeColor": stroke,
-            "shadow": shadow,
-            "panel": panel,
-            "rotateDeg": 0,
-            "opacity": 1.0,
-            "autoFit": True,
-            "hidden": False,
-        }
+    def _box_stats(box: dict) -> tuple[float, float]:
+        x0 = int(round(box["x"] * tw))
+        y0 = int(round(box["y"] * th))
+        x1 = int(round((box["x"] + box["w"]) * tw))
+        y1 = int(round((box["y"] + box["h"]) * th))
+        return _region_stats(s, s2, x0=x0, y0=y0, x1=x1, y1=y1)
 
-        variants.append({"name": f"自動排版 {i + 1}", "layers": [layer], "toolNeeds": []})
+    # Split "names" into its own layer when it looks like a signature line.
+    # This helps urgent production: users often need names bigger than the body text.
+    lines = [ln.rstrip() for ln in user_text.splitlines()]
+    non_empty = [i for i, ln in enumerate(lines) if ln.strip()]
+    last_line = lines[non_empty[-1]].strip() if non_empty else ""
+    wants_names_big = any(k in hint for k in ["人名", "名字", "姓名", "署名"])
+    has_name_delim = ("&" in last_line) or ("＆" in last_line)
+    split_names = len(non_empty) >= 2 and (wants_names_big or has_name_delim)
+
+    body_text = user_text
+    names_text = ""
+    if split_names:
+        body_text = "\n".join(lines[: non_empty[-1]]).strip()
+        names_text = last_line.strip()
+        if not body_text:
+            split_names = False
+
+    body_size_rel, body_lh = _text_size_for(body_text)
+    full_size_rel, full_lh = _text_size_for(user_text)
+
+    variants = []
+    used_ids: set[str] = set()
+    for i in range(variant_count):
+        scored_for_pick = scored
+        if split_names:
+            # Avoid bottom area for the main text when we also want a separate signature line.
+            scored_for_pick = [t for t in scored if t[3]["box"]["y"] <= 0.40] or scored
+
+        if i < len(scored_for_pick):
+            _, mean, var, cand = scored_for_pick[i]
+        else:
+            mean, var, cand = global_mean, global_var, candidates[0]
+
+        # Avoid duplicates when scored list repeats (shouldn't, but safe).
+        if cand["id"] in used_ids:
+            for _, mean2, var2, cand2 in scored_for_pick:
+                if cand2["id"] not in used_ids:
+                    mean, var, cand = mean2, var2, cand2
+                    break
+        used_ids.add(cand["id"])
+
+        if split_names:
+            # Build 2 layers: body + names, with a safer overall vertical area.
+            # Keep generous margins to avoid cutting into decorations near the bottom.
+            safe_top = 0.10
+            safe_h = 0.64
+            gap = 0.02
+            names_h = 0.12
+            body_h = max(0.30, safe_h - names_h - gap)
+
+            body_box = {
+                "x": float(cand["box"]["x"]),
+                "y": float(safe_top),
+                "w": float(cand["box"]["w"]),
+                "h": float(body_h),
+            }
+            names_box = {
+                "x": float(cand["box"]["x"]),
+                "y": float(safe_top + body_h + gap),
+                "w": float(cand["box"]["w"]),
+                "h": float(names_h),
+            }
+
+            body_mean, body_var = _box_stats(body_box)
+            names_mean, names_var = _box_stats(names_box)
+            body_fill, body_stroke, body_panel, body_sw, body_shadow = _style_from_stats(body_mean, body_var)
+            names_fill, names_stroke, names_panel, names_sw, names_shadow = _style_from_stats(names_mean, names_var)
+
+            # Names slightly bigger, but clamp.
+            names_size_rel = _clamp(body_size_rel * 1.25, 0.05, 0.12)
+
+            layers = [
+                {
+                    "type": "text",
+                    "name": "內文",
+                    "text": body_text,
+                    "box": body_box,
+                    "fontFamily": default_font,
+                    "fontSizeRel": float(body_size_rel),
+                    "align": cand.get("align") or "center",
+                    "valign": "middle",
+                    "lineHeight": float(body_lh),
+                    "letterSpacingRel": 0.0,
+                    "fill": body_fill,
+                    "strokeWidthRel": float(body_sw),
+                    "strokeColor": body_stroke,
+                    "shadow": body_shadow,
+                    "panel": body_panel,
+                    "rotateDeg": 0,
+                    "opacity": 1.0,
+                    "autoFit": True,
+                    "hidden": False,
+                },
+                {
+                    "type": "text",
+                    "name": "姓名",
+                    "text": names_text,
+                    "box": names_box,
+                    "fontFamily": default_font,
+                    "fontSizeRel": float(names_size_rel),
+                    "align": "center",
+                    "valign": "middle",
+                    "lineHeight": 1.15,
+                    "letterSpacingRel": 0.0,
+                    "fill": names_fill,
+                    "strokeWidthRel": float(names_sw),
+                    "strokeColor": names_stroke,
+                    "shadow": names_shadow,
+                    "panel": names_panel,
+                    "rotateDeg": 0,
+                    "opacity": 1.0,
+                    "autoFit": True,
+                    "hidden": False,
+                },
+            ]
+
+            variants.append({"name": f"自動排版 {i + 1}", "layers": layers, "toolNeeds": []})
+        else:
+            fill, stroke, panel, stroke_w_rel, shadow = _style_from_stats(mean, var)
+            layer = {
+                "type": "text",
+                "name": f"文字 {i + 1}",
+                "text": user_text,
+                "box": cand["box"],
+                "fontFamily": default_font,
+                "fontSizeRel": float(full_size_rel),
+                "align": cand.get("align") or "center",
+                "valign": "middle",
+                "lineHeight": float(full_lh),
+                "letterSpacingRel": 0.0,
+                "fill": fill,
+                "strokeWidthRel": float(stroke_w_rel),
+                "strokeColor": stroke,
+                "shadow": shadow,
+                "panel": panel,
+                "rotateDeg": 0,
+                "opacity": 1.0,
+                "autoFit": True,
+                "hidden": False,
+            }
+            variants.append({"name": f"自動排版 {i + 1}", "layers": [layer], "toolNeeds": []})
 
     return {"variants": variants}
 
@@ -472,6 +596,7 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
     def do_OPTIONS(self) -> None:
@@ -497,6 +622,7 @@ class _Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def _handle_layout(self) -> None:
+
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except Exception:
@@ -521,12 +647,12 @@ class _Handler(SimpleHTTPRequestHandler):
             self._write_json(_json_error("Missing imageDataUrl (data:image/...)"), code=400)
             return
 
-        api_key = (req.get("apiKey") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip()
-        if not api_key:
-            self._write_json(_json_error("Missing OPENAI_API_KEY (set env var) or apiKey in request"), code=400)
-            return
+        engine = (req.get("engine") or "").strip().lower() or "rules"
+        if engine not in {"rules", "openai", "ollama"}:
+            engine = "rules"
 
-        model = (req.get("model") or "").strip() or (os.environ.get("OPENAI_MODEL") or "").strip() or "gpt-4o-mini"
+        model = (req.get("model") or "").strip()
+
         try:
             temperature = float(req.get("temperature") or 0.6)
         except Exception:
@@ -539,37 +665,89 @@ class _Handler(SimpleHTTPRequestHandler):
             timeout_s = 60
         timeout_s = max(10, min(180, timeout_s))
 
+        # Key-less mode: no external AI required.
+        if engine == "rules":
+            try:
+                layout = build_rules_layout(request_data=req)
+            except Exception as e:
+                self._write_json(_json_error("Auto layout failed", code=500, details={"exception": str(e)}), code=500)
+                return
+            self._write_json({"ok": True, "layout": layout, "engine": "rules", "model": "rules"})
+            return
+
         prompt = build_layout_prompt(request_data=req)
 
-        messages = [
-            {"role": "system", "content": prompt["system_text"]},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt["user_text"]},
-                    {"type": "image_url", "image_url": {"url": image_data_url}},
-                ],
-            },
-        ]
+        if engine == "ollama":
+            model = model or (os.environ.get("OLLAMA_MODEL") or "").strip() or "llava"
+            try:
+                api_result = _call_ollama_chat(
+                    model=model,
+                    system_text=prompt["system_text"],
+                    user_text=prompt["user_text"],
+                    image_data_url=image_data_url,
+                    temperature=temperature,
+                    timeout_s=timeout_s,
+                )
+            except requests.exceptions.Timeout:
+                self._write_json(_json_error("AI request timed out", code=504), code=504)
+                return
+            except Exception as e:
+                self._write_json(
+                    _json_error(
+                        "AI request failed (ollama)",
+                        code=502,
+                        details={
+                            "exception": str(e),
+                            "hint": "請確認本機 Ollama 正在執行 (http://127.0.0.1:11434)",
+                        },
+                    ),
+                    code=502,
+                )
+                return
+        else:
+            # Cloud mode (OpenAI): requires a key.
+            api_key = (req.get("apiKey") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip()
+            if not api_key:
+                self._write_json(
+                    _json_error(
+                        "Missing OPENAI_API_KEY (set env var) or apiKey in request",
+                        code=400,
+                        details={"hint": "如果你不想用金鑰，請把模式改成：內建自動（rules）或本機 AI（ollama）"},
+                    ),
+                    code=400,
+                )
+                return
 
-        try:
-            api_result = _call_openai_chat_completions(
-                api_key=api_key,
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                timeout_s=timeout_s,
-            )
-        except requests.exceptions.Timeout:
-            self._write_json(_json_error("AI request timed out", code=504), code=504)
-            return
-        except Exception as e:
-            self._write_json(_json_error("AI request failed", code=502, details={"exception": str(e)}), code=502)
-            return
+            model = model or (os.environ.get("OPENAI_MODEL") or "").strip() or "gpt-4o-mini"
+
+            messages = [
+                {"role": "system", "content": prompt["system_text"]},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt["user_text"]},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                },
+            ]
+
+            try:
+                api_result = _call_openai_chat_completions(
+                    api_key=api_key,
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    timeout_s=timeout_s,
+                )
+            except requests.exceptions.Timeout:
+                self._write_json(_json_error("AI request timed out", code=504), code=504)
+                return
+            except Exception as e:
+                self._write_json(_json_error("AI request failed", code=502, details={"exception": str(e)}), code=502)
+                return
 
         status_code = api_result.get("status_code") or 0
         if status_code < 200 or status_code >= 300:
-            # Bubble up the upstream error message.
             self._write_json(
                 _json_error(
                     "AI API error",
@@ -584,27 +762,31 @@ class _Handler(SimpleHTTPRequestHandler):
             return
 
         data = api_result.get("json") or {}
-        try:
-            content = data["choices"][0]["message"]["content"]
-        except Exception:
-            self._write_json(_json_error("Unexpected AI response format", code=502, details={"body": data}), code=502)
-            return
+        if engine == "ollama":
+            try:
+                content = data["message"]["content"]
+            except Exception:
+                self._write_json(_json_error("Unexpected AI response format", code=502, details={"body": data}), code=502)
+                return
+        else:
+            try:
+                content = data["choices"][0]["message"]["content"]
+            except Exception:
+                self._write_json(_json_error("Unexpected AI response format", code=502, details={"body": data}), code=502)
+                return
 
         obj = _extract_first_json_object(content)
         if not obj:
             self._write_json(_json_error("AI did not return valid JSON", code=502, details={"content": content}), code=502)
             return
 
-        # Minimal validation: must contain variants with layers.
         variants = obj.get("variants")
         if not isinstance(variants, list) or not variants:
-            self._write_json(
-                _json_error("JSON missing variants[]", code=502, details={"json": obj}),
-                code=502,
-            )
+            self._write_json(_json_error("JSON missing variants[]", code=502, details={"json": obj}), code=502)
             return
 
-        self._write_json({"ok": True, "layout": obj, "model": model})
+        self._write_json({"ok": True, "layout": obj, "engine": engine, "model": model})
+
 
 
 def main() -> int:
@@ -619,7 +801,8 @@ def main() -> int:
     handler_cls = lambda *a, **kw: _Handler(*a, directory=root_dir, **kw)  # type: ignore[misc]
     httpd = HTTPServer((args.host, args.port), handler_cls)
     print(f"AI editor server: http://{args.host}:{args.port}/ai_editor.html")
-    print("Tip: set OPENAI_API_KEY in your environment, or enter it in the UI (localhost only).")
+    print("Modes: rules (no key), ollama (local AI, no key), openai (cloud, needs key).")
+    print("Tip: if you use openai mode, set OPENAI_API_KEY (env) or enter it in the UI (localhost only).")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

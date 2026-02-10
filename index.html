@@ -7,7 +7,9 @@
     <title>字體與多功能工具箱</title>
     <!-- Auto-generated fonts CSS -->
     <link rel="stylesheet" href="fonts.css">
+    <link rel="stylesheet" href="integrated_editor.css">
 
+    <!-- Dependencies -->
     <!-- Dependencies -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <!-- Heavy Libs: Defer to prevent blocking rendering -->
@@ -278,6 +280,7 @@
             gap: 20px;
             flex-wrap: wrap;
         }
+
         .overlay-canvas-area {
             flex: 2;
             min-width: 400px;
@@ -292,11 +295,13 @@
             align-items: center;
             min-height: 400px;
         }
+
         .overlay-canvas-area canvas {
             max-width: 100%;
             height: auto;
             display: block;
         }
+
         .overlay-controls {
             flex: 1;
             min-width: 280px;
@@ -304,45 +309,54 @@
             flex-direction: column;
             gap: 12px;
         }
+
         .overlay-section {
             background: #f8f9fa;
             padding: 12px;
             border-radius: 8px;
             border: 1px solid #eee;
         }
+
         .overlay-section h3 {
             margin: 0 0 8px 0;
             font-size: 14px;
             color: #555;
         }
+
         .overlay-field {
             display: flex;
             align-items: center;
             gap: 8px;
             margin-bottom: 6px;
         }
+
         .overlay-field label {
             font-size: 12px;
             font-weight: bold;
             color: #666;
             min-width: 50px;
         }
-        .overlay-field input, .overlay-field select {
+
+        .overlay-field input,
+        .overlay-field select {
             flex: 1;
             padding: 4px 6px;
             border: 1px solid #ccc;
             border-radius: 4px;
             font-size: 13px;
         }
+
         .overlay-field input[type="range"] {
             flex: 2;
         }
+
         .overlay-field .range-value {
             min-width: 35px;
             text-align: right;
             font-size: 12px;
             color: #888;
         }
+
         .overlay-drop-zone {
             padding: 40px 20px;
             text-align: center;
@@ -350,8 +364,9 @@
             font-size: 16px;
             cursor: pointer;
         }
+
         .overlay-drop-zone:hover {
-            background: rgba(0,123,255,0.05);
+            background: rgba(0, 123, 255, 0.05);
         }
     </style>
 </head>
@@ -557,106 +572,262 @@
 
     <!-- TAB 5: 圖文編輯 -->
     <div id="tab-overlay" class="tab-content">
-        <div class="tool-section">
-            <h2>📐 圖文排版編輯器</h2>
-            <p>匯入背景圖片，直接在上面排版文字。可調整位置、大小、樣式，完成後一鍵下載合成圖。</p>
-            
-            <div class="overlay-editor">
-                <!-- Canvas Area -->
-                <div class="overlay-canvas-area" id="overlay-canvas-area">
-                    <div class="overlay-drop-zone" id="overlay-drop-zone" onclick="document.getElementById('overlay-bg-input').click()">
-                        📁 點擊此處上傳背景圖片<br><small>或拖曳圖片至此</small>
+        <div class="integrated-editor-host">
+            <div class="ie-layout">
+                <!-- Stage -->
+                <div class="ie-stage" id="ie-stage">
+                    <div id="drop-hint" class="ie-drop-hint" style="display:none;">
+                        <div style="font-size:24px; color:white;">📂 拖曳圖片至此更換背景</div>
                     </div>
-                    <canvas id="overlay-canvas" style="display:none;"></canvas>
-                    <input type="file" id="overlay-bg-input" accept="image/*" style="display:none;" onchange="loadOverlayBg(event)">
+
+                    <div id="empty-state"
+                        style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#aaa; cursor:pointer;">
+                        <div style="font-size:48px; margin-bottom:20px;">🖼️</div>
+                        <div>點擊或拖曳圖片至此開始</div>
+                        <div style="font-size:12px; margin-top:5px; color:#666;">(支援 JPG, PNG)</div>
+                    </div>
+
+                    <div class="ie-canvas-wrap" id="canvas-wrap" style="display:none;">
+                        <canvas id="canvas"></canvas>
+                    </div>
+                    <input id="bg-input" type="file" accept="image/*" style="display:none;">
                 </div>
-                
-                <!-- Controls -->
-                <div class="overlay-controls">
-                    <div class="overlay-section">
-                        <h3>📝 文字內容</h3>
-                        <textarea id="ov-text" style="width:100%; height:60px; resize:vertical;" placeholder="輸入要排版的文字...">在人海中相遇</textarea>
-                    </div>
-                    
-                    <div class="overlay-section">
-                        <h3>🖋 字體與大小</h3>
-                        <div class="overlay-field">
-                            <label>字體</label>
-                            <select id="ov-font"></select>
+
+                <!-- Panel -->
+                <div class="ie-panel">
+	                    <!-- Text Input -->
+	                    <div class="ie-card">
+	                        <h2>1. 輸入文字 (Text)</h2>
+	                        <textarea id="ie-text-input" class="ie-textarea" placeholder="在此輸入文字，將直接顯示於下方圖層..."></textarea>
+	                        <div class="ie-row" style="margin-top:6px; align-items:center; justify-content:space-between;">
+	                            <label class="ie-chk"><input type="checkbox" id="ie-remove-punctuation"> 去除標點</label>
+	                            <label class="ie-chk" title="讓文字自動縮小以塞進文字框（避免溢出）"><input type="checkbox" id="fine-auto-fit" checked> 自動縮放</label>
+	                        </div>
+	                        <div class="ie-row">
+	                            <button id="add-text-btn" class="ie-btn" style="flex:1;">+ 新增文字圖層</button>
+	                            <button id="copy-json-btn" class="ie-btn" style="flex:1;" title="複製 JSON（只包含狀態，不包含提示文字）">📋
+	                                複製 JSON</button>
+	                            <button id="copy-ai-prompt-btn" class="ie-btn" style="flex:1;" title="複製給 AI 的提示模板（包含 JSON + 修改指令區塊）">🤖
+	                                複製 AI 提示</button>
+	                        </div>
+	                        <div class="ie-row" style="margin-top:6px; align-items:center; justify-content:space-between;">
+	                            <label class="ie-chk" title="把背景縮圖也塞進 JSON（會讓 JSON 變得很大，不建議常用）"><input type="checkbox" id="ie-export-thumb"> 匯出包含背景縮圖</label>
+	                            <label class="ie-chk" title="顯示每個文字圖層的框線，方便對位"><input type="checkbox" id="ie-show-guides" checked> 顯示框線</label>
+	                        </div>
+	                        <div class="ie-row" style="margin-top:5px">
+	                            <textarea id="import-json-text" class="ie-textarea"
+	                                style="height:60px; font-family:monospace; font-size:11px;"
+	                                placeholder="在此貼上 AI 回傳的 JSON (JSON Only)..."></textarea>
                         </div>
-                        <div class="overlay-field">
-                            <label>大小</label>
-                            <input type="range" id="ov-size" min="10" max="200" value="48" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">48</span>
-                        </div>
-                    </div>
-                    
-                    <div class="overlay-section">
-                        <h3>📍 位置</h3>
-                        <div class="overlay-field">
-                            <label>X</label>
-                            <input type="range" id="ov-x" min="0" max="2000" value="100" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">100</span>
-                        </div>
-                        <div class="overlay-field">
-                            <label>Y</label>
-                            <input type="range" id="ov-y" min="0" max="2000" value="100" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">100</span>
-                        </div>
-                        <div class="overlay-field">
-                            <label>對齊</label>
-                            <select id="ov-align">
-                                <option value="left">靠左</option>
-                                <option value="center" selected>置中</option>
-                                <option value="right">靠右</option>
-                            </select>
+                        <div class="ie-row">
+                            <button id="import-json-btn" class="ie-btn ie-btn-primary" style="width:100%">📥 匯入 AI
+                                版面</button>
                         </div>
                     </div>
-                    
-                    <div class="overlay-section">
-                        <h3>🎨 樣式</h3>
-                        <div class="overlay-field">
-                            <label>文字色</label>
-                            <input type="color" id="ov-color" value="#ffffff">
+
+                    <!-- Layers & Fine Tune -->
+                    <div class="ie-card">
+                        <h2>2. 手動微調 (Canva 風格面板)</h2>
+
+                        <!-- Selection Status -->
+                        <div id="selection-status"
+                            style="padding:10px; background:rgba(0,123,255,0.1); border-left:3px solid #007bff; margin-bottom:10px; font-size:13px;">
+                            目前選擇：<span id="current-layer-name" style="font-weight:bold;">無 (請點擊畫布上的文字)</span>
                         </div>
-                        <div class="overlay-field">
-                            <label>行距</label>
-                            <input type="range" id="ov-lh" min="0.8" max="3" value="1.5" step="0.1" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">1.5</span>
+
+                        <!-- Main Controls (Tabs or Groups) -->
+	                        <div class="ie-control-group">
+	                            <div class="ie-label-row">
+	                                <label class="ie-label">📜 字體與排版</label>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <select id="fine-font" class="ie-select" title="字體"></select>
+	                                <div class="ie-color-wrapper">
+	                                    <input id="fine-fill" type="color" class="ie-color-input" title="文字顏色">
+	                                    <span class="ie-color-label">顏色</span>
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div class="ie-icon-input">
+	                                    <span title="大小">Aa</span>
+	                                    <input id="fine-size" type="number" step="0.01" class="ie-input" title="大小 (相對比例)">
+	                                </div>
+	                                <div class="ie-icon-input">
+	                                    <span title="行距">↕</span>
+	                                    <input id="fine-lh" type="number" step="0.1" class="ie-input" title="行距">
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div class="ie-icon-input">
+	                                    <span title="字距">↔</span>
+	                                    <input id="fine-letter-spacing" type="number" step="0.01" class="ie-input"
+	                                        title="字距（相對於字體大小，0.1 = 每字多 0.1*字體大小 px）">
+	                                </div>
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">垂直對齊</label>
+	                                    <select id="fine-valign" class="ie-select" title="垂直對齊">
+	                                        <option value="top">頂部</option>
+	                                        <option value="middle" selected>置中</option>
+	                                        <option value="bottom">底部</option>
+	                                    </select>
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">透明度</label>
+	                                    <input id="fine-opacity" type="range" min="0" max="1" step="0.01" value="1"
+	                                        style="width:100%">
+	                                </div>
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">旋轉</label>
+	                                    <input id="fine-rotate" type="range" min="-180" max="180" step="1" value="0"
+	                                        style="width:100%">
+	                                </div>
+	                            </div>
+	                            <div class="ie-row"
+	                                style="justify-content: space-between; background: rgba(0,0,0,0.2); padding: 5px; border-radius: 6px;">
+	                                <button class="ie-icon-btn" onclick="applyAlign('left')" title="靠左對齊">⇤</button>
+	                                <button class="ie-icon-btn" onclick="applyAlign('center')" title="置中對齊">⇹</button>
+	                                <button class="ie-icon-btn" onclick="applyAlign('right')" title="靠右對齊">⇥</button>
+                                <div style="width:1px; background:var(--ie-line); height:20px;"></div>
+                                <button class="ie-icon-btn" id="delete-layer-btn" title="刪除圖層"
+                                    style="color:#ff7b7b;">🗑</button>
+                            </div>
                         </div>
-                        <div class="overlay-field">
-                            <label>字距</label>
-                            <input type="range" id="ov-ls" min="-10" max="30" value="0" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">0</span>
+
+	                        <div class="ie-control-group">
+	                            <div class="ie-label-row">
+	                                <label class="ie-label">🎨 裝飾效果</label>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">描邊寬度</label>
+	                                    <input id="fine-stroke" type="range" min="0" max="0.1" step="0.001"
+	                                        style="width:100%">
+	                                </div>
+	                                <div class="ie-color-wrapper">
+	                                    <input id="fine-stroke-c" type="color" class="ie-color-input">
+	                                    <span class="ie-color-label">描邊色</span>
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2" style="margin-top:10px;">
+	                                <div class="ie-color-wrapper">
+	                                    <input id="fine-shadow-color" type="color" class="ie-color-input" title="陰影顏色">
+	                                    <span class="ie-color-label">陰影</span>
+	                                </div>
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">陰影透明度</label>
+	                                    <input id="fine-shadow-opacity" type="range" min="0" max="1" step="0.01" value="0"
+	                                        style="width:100%">
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">陰影模糊</label>
+	                                    <input id="fine-shadow-blur" type="range" min="0" max="2" step="0.01" value="0"
+	                                        style="width:100%">
+	                                </div>
+	                                <div class="ie-grid2" style="gap:6px; margin-top:0;">
+	                                    <div>
+	                                        <label style="font-size:11px; color:#aaa;">X</label>
+	                                        <input id="fine-shadow-x" type="range" min="-2" max="2" step="0.01" value="0"
+	                                            style="width:100%">
+	                                    </div>
+	                                    <div>
+	                                        <label style="font-size:11px; color:#aaa;">Y</label>
+	                                        <input id="fine-shadow-y" type="range" min="-2" max="2" step="0.01" value="0"
+	                                            style="width:100%">
+	                                    </div>
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2" style="margin-top:10px;">
+	                                <div class="ie-color-wrapper">
+	                                    <input id="fine-panel-color" type="color" class="ie-color-input" title="底板顏色">
+	                                    <span class="ie-color-label">底板</span>
+	                                </div>
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">底板透明度</label>
+	                                    <input id="fine-panel-opacity" type="range" min="0" max="1" step="0.01" value="0"
+	                                        style="width:100%">
+	                                </div>
+	                            </div>
+	                            <div class="ie-grid2">
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">底板內距</label>
+	                                    <input id="fine-panel-padding" type="range" min="0" max="2" step="0.01" value="0.25"
+	                                        style="width:100%">
+	                                </div>
+	                                <div>
+	                                    <label style="font-size:11px; color:#aaa;">底板圓角</label>
+	                                    <input id="fine-panel-radius" type="range" min="0" max="2" step="0.01" value="0.25"
+	                                        style="width:100%">
+	                                </div>
+	                            </div>
+	                        </div>
+
+                        <div class="ie-control-group">
+                            <div class="ie-label-row">
+                                <label class="ie-label">圖層管理</label>
+                            </div>
+                            <div class="ie-layers" id="layers">
+                                <!-- items -->
+                            </div>
+                            <div class="ie-row" style="margin-top:10px;">
+                                <button id="undo-btn" class="ie-btn" style="flex:1;">↶ 復原</button>
+                                <button id="redo-btn" class="ie-btn" style="flex:1;">↷ 重做</button>
+                            </div>
                         </div>
                     </div>
-                    
-                    <div class="overlay-section">
-                        <h3>✨ 特效</h3>
-                        <div class="overlay-field">
-                            <label>描邊寬</label>
-                            <input type="range" id="ov-stroke-w" min="0" max="10" value="0" step="0.5" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">0</span>
+
+                    <!-- Image Filters -->
+	                    <div class="ie-card">
+	                        <h2>3. 畫質優化 & 特效 (Image Enhancer)</h2>
+	                        <p style="font-size:12px; color:#aaa; margin-bottom:10px;">如果圖片模糊，試著調整「清晰度」與「對比」。</p>
+
+                        <div class="ie-control-group">
+                            <div class="ie-row">
+                                <label class="ie-label" style="width:100%">⚡️ 清晰度 (Sharpen / 銳化)</label>
+                                <input id="filter-sharpen" type="range" min="0" max="100" value="0" style="width:100%"
+                                    title="數值越高越清晰，過高會產生噪點">
+                            </div>
                         </div>
-                        <div class="overlay-field">
-                            <label>描邊色</label>
-                            <input type="color" id="ov-stroke-c" value="#000000">
+
+                        <div class="ie-grid2">
+                            <div>
+                                <label class="ie-label">亮度 (Brightness)</label>
+                                <input id="filter-brightness" type="range" min="-100" max="100" value="0"
+                                    style="width:100%">
+                            </div>
+                            <div>
+                                <label class="ie-label">對比 (Contrast)</label>
+                                <input id="filter-contrast" type="range" min="-100" max="100" value="0"
+                                    style="width:100%">
+                            </div>
                         </div>
-                        <div class="overlay-field">
-                            <label>陰影</label>
-                            <input type="range" id="ov-shadow" min="0" max="30" value="3" oninput="this.nextElementSibling.textContent=this.value">
-                            <span class="range-value">3</span>
-                        </div>
-                        <div class="overlay-field">
-                            <label>陰影色</label>
-                            <input type="color" id="ov-shadow-c" value="#000000">
-                        </div>
-                    </div>
-                    
-                    <div style="display:flex; gap:10px;">
-                        <button class="btn" onclick="document.getElementById('overlay-bg-input').click()" style="flex:1;">更換背景</button>
-                        <button class="btn" onclick="downloadOverlay()" style="flex:1; background:#28a745;">⬇ 下載合成圖</button>
-                    </div>
+
+	                        <div class="ie-row">
+	                            <button id="apply-filter-btn" class="ie-btn" style="width:100%">✨ 套用優化效果</button>
+	                        </div>
+	                        <div class="ie-row">
+	                            <button id="auto-enhance-btn" class="ie-btn" style="width:100%" title="不使用 AI 的一鍵清晰化（本質是銳化 + 對比建議值）">🧩 一鍵清晰化（非 AI）</button>
+	                        </div>
+	                    </div>
+
+	                    <!-- Export -->
+	                    <div class="ie-card">
+	                        <div class="ie-row" style="margin-top:0;">
+	                            <div style="flex:1;">
+	                                <label class="ie-label">下載尺寸</label>
+	                                <select id="ie-download-size" class="ie-select" title="輸出尺寸">
+	                                    <option value="original" selected>原圖尺寸（高畫質）</option>
+	                                    <option value="preview">預覽尺寸（較快）</option>
+	                                </select>
+	                            </div>
+	                        </div>
+	                        <button id="download-btn" class="ie-btn ie-btn-primary" style="width:100%; font-size:16px;">⬇
+	                            下載合成圖</button>
+	                    </div>
+
                 </div>
             </div>
         </div>
@@ -664,6 +835,7 @@
 
     <!-- FONTS DATA -->
     <script src="fonts.js"></script>
+    <script src="integrated_editor.js"></script>
 
     <!-- MAIN LOGIC -->
     <script>
@@ -676,11 +848,18 @@
 
             // Highlight button
             const btns = document.querySelectorAll('.tab-btn');
-            if (tabId === 'fonts')   btns[0].classList.add('active');
-            if (tabId === 'overlay') btns[1].classList.add('active');
-            if (tabId === 'utils')   btns[2].classList.add('active');
-            if (tabId === 'image')   btns[3].classList.add('active');
-            if (tabId === 'pdf')     btns[4].classList.add('active');
+            if (tabId === 'fonts') btns[0].classList.add('active');
+            if (tabId === 'overlay') {
+                btns[1].classList.add('active');
+                // Init Editor if not already or refresh
+                if (window.initIntegratedEditor && !window.integratedEditorInited) {
+                    window.initIntegratedEditor();
+                    window.integratedEditorInited = true;
+                }
+            }
+            if (tabId === 'utils') btns[2].classList.add('active');
+            if (tabId === 'image') btns[3].classList.add('active');
+            if (tabId === 'pdf') btns[4].classList.add('active');
         }
 
         // ==========================================
@@ -1165,14 +1344,14 @@
             const file = event.target.files[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = function(e) {
+            reader.onload = function (e) {
                 const img = new Image();
-                img.onload = function() {
+                img.onload = function () {
                     overlayBgImage = img;
                     // Show canvas, hide drop zone
                     document.getElementById('overlay-drop-zone').style.display = 'none';
                     document.getElementById('overlay-canvas').style.display = 'block';
-                    
+
                     // Update X/Y sliders max to image dimensions
                     document.getElementById('ov-x').max = img.width;
                     document.getElementById('ov-y').max = img.height;
@@ -1181,7 +1360,7 @@
                     document.getElementById('ov-y').value = Math.round(img.height / 2);
                     document.getElementById('ov-x').nextElementSibling.textContent = Math.round(img.width / 2);
                     document.getElementById('ov-y').nextElementSibling.textContent = Math.round(img.height / 2);
-                    
+
                     renderOverlay();
                 };
                 img.src = e.target.result;
@@ -1190,7 +1369,7 @@
         }
 
         // Drag & Drop support
-        (function() {
+        (function () {
             const area = document.getElementById('overlay-canvas-area');
             if (!area) return;
             area.addEventListener('dragover', (e) => { e.preventDefault(); area.style.borderColor = '#007bff'; });
@@ -1214,18 +1393,18 @@
             try {
                 const canvas = document.getElementById('overlay-canvas');
                 const ctx = canvas.getContext('2d');
-                
+
                 // Set canvas to image dimensions
                 canvas.width = overlayBgImage.width;
                 canvas.height = overlayBgImage.height;
-                
+
                 // Draw background
                 ctx.drawImage(overlayBgImage, 0, 0);
-                
+
                 // Get text and params
                 const text = document.getElementById('ov-text').value;
                 if (!text.trim()) return;
-                
+
                 const fontFamily = document.getElementById('ov-font').value;
                 const fontSize = parseInt(document.getElementById('ov-size').value);
                 const x = parseInt(document.getElementById('ov-x').value);
@@ -1238,13 +1417,13 @@
                 const strokeC = document.getElementById('ov-stroke-c').value;
                 const shadowBlur = parseInt(document.getElementById('ov-shadow').value);
                 const shadowC = document.getElementById('ov-shadow-c').value;
-                
+
                 // Setup text style
                 ctx.font = `${fontSize}px "${fontFamily}"`;
                 if (ctx.letterSpacing !== undefined) ctx.letterSpacing = `${letterSpacing}px`;
                 ctx.textBaseline = 'top';
                 ctx.textAlign = align;
-                
+
                 // Shadow
                 if (shadowBlur > 0) {
                     ctx.shadowColor = shadowC;
@@ -1255,11 +1434,11 @@
                     ctx.shadowColor = 'transparent';
                     ctx.shadowBlur = 0;
                 }
-                
+
                 const lines = text.split('\n');
                 const lhPx = fontSize * lineHeight;
                 let curY = y;
-                
+
                 lines.forEach(line => {
                     // Stroke
                     if (strokeW > 0) {
@@ -1273,7 +1452,7 @@
                     ctx.fillText(line, x, curY);
                     curY += lhPx;
                 });
-            } catch(e) {
+            } catch (e) {
                 console.error('Overlay render error:', e);
             }
         }
@@ -1302,9 +1481,9 @@
                 select.appendChild(opt);
             });
         }
-        
+
         // Bind overlay control events
-        (function() {
+        (function () {
             const ids = ['ov-text', 'ov-font', 'ov-size', 'ov-x', 'ov-y', 'ov-align', 'ov-color', 'ov-lh', 'ov-ls', 'ov-stroke-w', 'ov-stroke-c', 'ov-shadow', 'ov-shadow-c'];
             // Delay binding until DOM is ready
             window.addEventListener('load', () => {
