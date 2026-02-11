@@ -69,6 +69,57 @@
 
 > 注意：真正的「超解析度/把模糊變高清」通常需要 AI 模型運算；目前內建的是傳統影像處理（效果有限，依素材差異很大）。
 
+---
+
+## 1.3 批次操作網頁版 ChatGPT 產圖（逐條送出＋下載命名）
+
+新增腳本：`batch_chatgpt_web_image.py`  
+用途：把多條「檔名 + prompt」依序送進網頁版 ChatGPT，等每張圖生成完成後自動下載，再跑下一條。
+
+### 先安裝（只要第一次）
+
+```bash
+cd /Users/yujunwei/Projects/115.2.10 超級工具包
+python3 -m pip install playwright
+python3 -m playwright install chromium
+```
+
+### 準備任務清單
+
+可參考：`examples/chatgpt_image_jobs.txt`
+
+格式（每行一條）：
+
+```txt
+檔名.png|你的圖片生成指令
+```
+
+### 執行
+
+```bash
+cd /Users/yujunwei/Projects/115.2.10 超級工具包
+python3 batch_chatgpt_web_image.py \
+  --input examples/chatgpt_image_jobs.txt \
+  --output-dir images/chatgpt_batch \
+  --new-chat-on-start
+```
+
+### 實際流程
+
+1. 開啟 ChatGPT 網頁（使用本機瀏覽器 profile，登入狀態可保留）
+2. 逐條貼 prompt
+3. 等待圖片生成完成
+4. 下載圖片並存成你指定檔名
+5. 繼續下一條直到全部完成
+
+### 你可能會用到的參數
+
+* `--gen-timeout 240`：單張最長等待秒數
+* `--continue-on-error`：某一條失敗時繼續跑後面
+* `--headless`：背景執行（不開視窗）
+* `--browser-channel ""`：不用 Chrome channel，改用 Playwright 預設 Chromium
+* `--no-ensure-image-mode`：若你的介面找不到「圖片模式」按鈕，可關閉自動切換
+
 ## 2. 如何新增字體 (維護操作)
 
 如果您下載了新的字體檔案 (例如 `新字體.ttf`)，請依照以下步驟把它加入系統：

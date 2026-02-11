@@ -1,4 +1,4 @@
-const availableFonts = [
+export const availableFonts = [
     {
         "name": "\u8fb0\u5b87\u843d\u96c1\u9ad4 Thin",
         "family": "ChenYuluoyan-2.0-Thin",

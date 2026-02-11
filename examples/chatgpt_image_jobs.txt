@@ -1,0 +1,7 @@
+# Format 1: filename|prompt
+# Format 2: filename<TAB>prompt
+# Format 3: prompt only (filename auto-generated)
+
+forest-poster.png|A cinematic misty forest at sunrise, ultra-detailed, no text.
+tea-packaging.png|A premium tea package product shot on warm stone table, studio lighting, no watermark.
+city-night.png|A neon-lit futuristic city street at night in rainy weather, wide-angle composition.
