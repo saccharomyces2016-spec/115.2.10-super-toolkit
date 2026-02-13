@@ -6,6 +6,8 @@
 import { showToast, stripPunctuation } from '../core/utils.js';
 import { appState } from '../core/state.js';
 
+const FONT_GALLERY_SCHEMA = 'super-toolkit.font-gallery-workbench';
+
 /**
  * 初始化文字工具模組
  * @param {HTMLElement} container - 容器元素
@@ -16,6 +18,13 @@ export async function init(container, context = {}) {
   await appState.loadFonts();
 
   renderFontGallery(container);
+  window.fontGalleryWorkbench = {
+    getState: getFontState,
+    getStateJson: getFontStateJson,
+    getPromptText: getFontPromptText,
+    importStateText: importFontStateText,
+    importState: (payload) => setFontStateFromPayload(payload || {}),
+  };
 }
 
 /**
@@ -26,6 +35,12 @@ export function destroy() {
   if (window.renderTimer) {
     clearTimeout(window.renderTimer);
   }
+
+  if (window.resizeTimer) {
+    clearTimeout(window.resizeTimer);
+  }
+
+  window.fontGalleryWorkbench = null;
 }
 
 /**
@@ -768,6 +783,121 @@ function autoBeautify() {
   document.getElementById('line-height').value = lh;
 
   renderAllFonts();
+}
+
+function getInputNumberValue(id, fallback = 0) {
+  const el = document.getElementById(id);
+  if (!el) return fallback;
+  const v = parseFloat(el.value);
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function getInputValue(id, fallback = '') {
+  const el = document.getElementById(id);
+  if (!el) return fallback;
+  if (el.type === 'checkbox') return !!el.checked;
+  return el.value ?? fallback;
+}
+
+function setInputValue(id, value, emitEvent = false) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.type === 'checkbox') {
+    el.checked = !!value;
+  } else {
+    el.value = value;
+  }
+  if (emitEvent) {
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+
+function getFontState() {
+  return {
+    text: getInputValue('text-input', ''),
+    fontSize: getInputNumberValue('font-size', 40),
+    lineHeight: getInputNumberValue('line-height', 1.5),
+    letterSpacing: getInputNumberValue('letter-spacing', 0),
+    paddingSize: getInputNumberValue('padding-size', 20),
+    textAlign: getInputValue('text-align', 'center'),
+    textColor: getInputValue('text-color', '#000000'),
+    bgColor: getInputValue('bg-color', '#ffffff'),
+    transparentBg: !!getInputValue('transparent-bg', true),
+    strokeWidth: getInputNumberValue('stroke-width', 0),
+    strokeColor: getInputValue('stroke-color', '#ffffff'),
+    shadowBlur: getInputNumberValue('shadow-blur', 0),
+    shadowColor: getInputValue('shadow-color', '#888888'),
+    shadowX: getInputNumberValue('shadow-x', 0),
+    shadowY: getInputNumberValue('shadow-y', 0),
+    autoBeautify: !!getInputValue('auto-beautify', false),
+    removePunctuation: !!getInputValue('remove-punctuation', false),
+  };
+}
+
+function getFontStateJson() {
+  return JSON.stringify({
+    schema: FONT_GALLERY_SCHEMA,
+    version: 1,
+    createdAt: new Date().toISOString(),
+    state: getFontState(),
+  }, null, 2);
+}
+
+function getFontPromptText(task = '') {
+  const state = getFontState();
+  return [
+    '你是平面字體排版助手，請依據以下字體畫廊工作台狀態直接回傳可用 JSON。',
+    '請只回傳 JSON，不要加說明文字或 Markdown。',
+    '',
+    `schema: ${FONT_GALLERY_SCHEMA}`,
+    '你可以更新 state 欄位，並保留 schema/version。',
+    '',
+    '目前狀態：',
+    JSON.stringify({
+      state,
+      task: task || '優化畫廊可讀性並微調版面。',
+    }, null, 2),
+  ].join('\\n');
+}
+
+function setFontStateFromPayload(payload = {}) {
+  const state = payload.state || payload;
+  if (!state || typeof state !== 'object') return false;
+
+  setInputValue('text-input', state.text || '', true);
+  setInputValue('font-size', Number(state.fontSize ?? state.size ?? state['font-size']) || 40, true);
+  setInputValue('line-height', Number(state.lineHeight ?? state['line-height']) || 1.5, true);
+  setInputValue('letter-spacing', Number(state.letterSpacing ?? state['letter-spacing']) || 0, true);
+  setInputValue('padding-size', Number(state.paddingSize ?? state['padding-size']) || 20, true);
+  setInputValue('text-align', state.textAlign || state['text-align'] || 'center', true);
+  setInputValue('text-color', state.textColor || state['text-color'] || '#000000', true);
+  setInputValue('bg-color', state.bgColor || state['bg-color'] || '#ffffff', true);
+  setInputValue('transparent-bg', state.transparentBg ?? state['transparent-bg'] ?? false, true);
+  setInputValue('stroke-width', Number(state.strokeWidth ?? state['stroke-width']) || 0, true);
+  setInputValue('stroke-color', state.strokeColor || state['stroke-color'] || '#ffffff', true);
+  setInputValue('shadow-blur', Number(state.shadowBlur ?? state['shadow-blur']) || 0, true);
+  setInputValue('shadow-color', state.shadowColor || state['shadow-color'] || '#888888', true);
+  setInputValue('shadow-x', Number(state.shadowX ?? state['shadow-x']) || 0, true);
+  setInputValue('shadow-y', Number(state.shadowY ?? state['shadow-y']) || 0, true);
+  setInputValue('auto-beautify', !!(state.autoBeautify ?? state['auto-beautify'] ?? false), true);
+  setInputValue('remove-punctuation', !!(state.removePunctuation ?? state['remove-punctuation'] ?? false), true);
+  const renderBtn = document.getElementById('render-btn');
+  if (renderBtn) renderBtn.click();
+  return true;
+}
+
+function importFontStateText(raw) {
+  const data = (() => {
+    try {
+      return JSON.parse(String(raw || '').trim());
+    } catch (e) {
+      return null;
+    }
+  })();
+  if (!data) return false;
+  const state = data.state || data;
+  return setFontStateFromPayload(state);
 }
 
 /**

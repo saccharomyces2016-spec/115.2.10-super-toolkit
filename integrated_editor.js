@@ -5,6 +5,24 @@
 
     const $ = (id) => document.getElementById(id);
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const LIFECYCLE = {
+        cleanup: [],
+        initialized: false,
+    };
+
+    function bindTracked(target, type, handler, options) {
+        if (!target) return;
+        target.addEventListener(type, handler, options);
+        LIFECYCLE.cleanup.push(() => {
+            target.removeEventListener(type, handler, options);
+        });
+    }
+
+    function setEditorInitialized(flag) {
+        LIFECYCLE.initialized = !!flag;
+        if (flag) window.__studioIntegratedEditorInit = true;
+        else delete window.__studioIntegratedEditorInit;
+    }
 
     // --- Utility Functions ---
     function safeJsonClone(obj) {

@@ -23,10 +23,21 @@ const moduleState = {
   unified: {
     jobs: [],
     processing: false,
-    autoRun: true
+    autoRun: false
   },
   remove: createRemoveState()
 };
+
+let autoPreviewDebounceTimer = null;
+let smartSplitPreviewDebounceTimer = null;
+const REMOVE_MODES = new Set([
+  'auto',
+  'manual',
+  'ai',
+  'split-manual',
+  'split-smart',
+  'split-ai'
+]);
 
 function createRemoveState() {
   return {
@@ -56,9 +67,28 @@ function createRemoveState() {
       detectGaps: true,
       gapThreshold: 10,
       minPiecePercent: 5,
+      seamPad: 0,
+      trimEdges: true,
+      trimEdgeTolerance: 10,
+      centerSnap: true,
+      centerWidthPercent: 80,
+      centerHeightPercent: 80,
+      objectPaddingPx: 20,
+      objectAlphaThreshold: 24,
+      objectMinAreaPercent: 0.25,
+      uniformOutput: 'piece-square',
+      drawMode: 'object',
+      selectedLineType: null,
+      selectedLineIndex: -1,
+      snapToPixel: true,
       drawing: false,
       startPoint: null,
-      tempRect: null
+      tempRect: null,
+      tempLine: null,
+      selectedRectIndex: -1,
+      interaction: null,
+      interactionHit: null,
+      objectPicking: false
     },
     objectUrls: new Set()
   };
@@ -66,6 +96,11 @@ function createRemoveState() {
 
 function resetRemoveState() {
   clearRemoveObjectUrls();
+  moduleState.remove.jobs.forEach((job) => {
+    if (job?.image?.close) {
+      job.image.close();
+    }
+  });
   moduleState.remove = createRemoveState();
 }
 
@@ -77,7 +112,6 @@ function resetRemoveState() {
 export async function init(container, context = {}) {
   resetRemoveState();
   renderImageTools(container);
-  setupToolTabs(context.tool);
   setupUnifiedProcessor();
   setupImageCompressor();
   setupBackgroundRemover();
@@ -101,6 +135,14 @@ export function destroy() {
   moduleState.compressBatch.processing = false;
   moduleState.unified.jobs = [];
   moduleState.unified.processing = false;
+  if (autoPreviewDebounceTimer) {
+    clearTimeout(autoPreviewDebounceTimer);
+    autoPreviewDebounceTimer = null;
+  }
+  if (smartSplitPreviewDebounceTimer) {
+    clearTimeout(smartSplitPreviewDebounceTimer);
+    smartSplitPreviewDebounceTimer = null;
+  }
 
   clearRemoveObjectUrls();
 }
@@ -134,15 +176,10 @@ function renderImageTools(container) {
         <p class="tool-desc">圖片壓縮、去背、切割流程整合：單張、批量、自動、手動、AI JSON 外送/回填</p>
       </div>
 
-      <div class="image-tool-tabs">
-        <button class="image-tab-btn active" data-image-tab="compress">圖片壓縮</button>
-        <button class="image-tab-btn" data-image-tab="remove-bg">圖片去背</button>
-      </div>
-
-      <section id="image-tab-compress" class="image-tab-panel active">
+      <section id="image-tab-compress" class="image-unified-panel">
         <div class="tool-section">
           <div class="result-header">
-            <h3>一站式整合：去背 + 壓縮 + 轉檔</h3>
+            <h3>圖片處理工作台（去背 / 切割 / 壓縮 / 轉檔）</h3>
           </div>
 
           <div class="upload-area" id="unified-upload-area" style="margin-top: 12px;">
@@ -158,18 +195,18 @@ function renderImageTools(container) {
           <div class="compress-controls-grid" style="margin-top: 14px;">
             <div class="bg-control-item">
               <label>處理功能（可複選）</label>
-              <div class="unified-check-list">
-                <label class="unified-check-row">
-                  <input type="checkbox" id="unified-op-remove-bg">
-                  自動去背
+              <div class="capsule-group">
+                <label class="capsule-option">
+                  <input type="checkbox" id="unified-op-remove-bg" checked>
+                  <span>智慧去背</span>
                 </label>
-                <label class="unified-check-row">
+                <label class="capsule-option">
                   <input type="checkbox" id="unified-op-compress" checked>
-                  壓縮 / 縮圖
+                  <span>壓縮 / 縮圖</span>
                 </label>
-                <label class="unified-check-row">
-                  <input type="checkbox" id="unified-op-convert" checked>
-                  轉檔
+                <label class="capsule-option">
+                  <input type="checkbox" id="unified-op-convert">
+                  <span>轉檔</span>
                 </label>
               </div>
             </div>
@@ -211,7 +248,7 @@ function renderImageTools(container) {
                   逐張單檔下載
                 </label>
                 <label class="unified-check-row">
-                  <input type="checkbox" id="unified-auto-run" checked>
+                  <input type="checkbox" id="unified-auto-run">
                   加入後自動開始處理
                 </label>
                 <label class="unified-check-row">
@@ -250,158 +287,45 @@ function renderImageTools(container) {
 
         <div class="tool-section">
           <div class="result-header">
-            <h3>壓縮轉檔（舊版區塊）</h3>
+            <h3>進階設定（智慧 / 手動 / AI / 切割）</h3>
           </div>
-          <div class="upload-area" id="upload-area">
-            <div class="upload-icon">檔案</div>
-            <div class="upload-text">點擊或拖曳圖片至此</div>
-            <div class="upload-hint">支援 JPG、PNG、WebP、HEIC/HEIF（HEIC 會自動轉換），單檔最大 10MB</div>
-            <input type="file" id="img-compress-input" accept="image/*,.heic,.heif,.hif" style="display:none;">
-            <button class="btn btn-primary" id="btn-compress-select" style="margin-top: 16px;">
-              選擇圖片
-            </button>
-          </div>
-
-          <div class="compress-controls-grid" style="margin-top: 16px;">
-            <div class="bg-control-item">
-              <label for="compress-output-format">輸出格式（轉檔）</label>
-              <select id="compress-output-format" class="bg-control-input">
-                <option value="auto">自動（沿用來源，無法沿用則 JPG）</option>
-                <option value="image/jpeg">JPG</option>
-                <option value="image/png">PNG</option>
-                <option value="image/webp">WebP</option>
-              </select>
+          <p class="mode-note">
+            預設模式為智慧去背。切割模式只在你切換到切割時才啟用，避免干擾一般流程。
+          </p>
+          <div class="bg-mode-bar">
+            <label class="mode-bar-title">處理模式</label>
+            <div id="bg-mode-pills" class="bg-mode-pill-group" role="tablist" aria-label="處理模式">
+              <button type="button" class="bg-mode-pill active" data-mode="auto">智慧去背</button>
+              <button type="button" class="bg-mode-pill" data-mode="manual">手動去背</button>
+              <button type="button" class="bg-mode-pill" data-mode="ai">AI 去背</button>
+              <button type="button" class="bg-mode-pill" data-mode="split-manual">手動切割</button>
+              <button type="button" class="bg-mode-pill" data-mode="split-smart">智慧切割</button>
+              <button type="button" class="bg-mode-pill" data-mode="split-ai">AI 切割</button>
             </div>
-            <div class="bg-control-item">
-              <label for="compress-quality">壓縮品質：<span id="compress-quality-val">82</span>%</label>
-              <input id="compress-quality" class="bg-control-input" type="range" min="40" max="100" step="1" value="82">
-            </div>
-            <div class="bg-control-item">
-              <label for="compress-max-dim">最大邊長</label>
-              <select id="compress-max-dim" class="bg-control-input">
-                <option value="2048">2048 px（預設）</option>
-                <option value="1600">1600 px</option>
-                <option value="1280">1280 px</option>
-                <option value="0">不縮放（保留原尺寸）</option>
-              </select>
-            </div>
-            <div class="bg-control-item">
-              <label style="display:flex; gap:8px; align-items:center; margin-bottom:0;">
-                <input type="checkbox" id="compress-jpeg-white-bg" checked>
-                JPG 輸出時填白底（避免透明變黑）
-              </label>
-            </div>
+            <select id="bg-mode-select" class="bg-control-input sr-only" aria-hidden="true" tabindex="-1">
+              <option value="auto">智慧去背（本地演算法）</option>
+              <option value="manual">手動去背（筆刷保留/移除）</option>
+              <option value="ai">AI 去背（輸出 JSON 給外部 AI）</option>
+              <option value="split-manual">手動切割（拖曳框選）</option>
+              <option value="split-smart">智慧切割（留白 + 網格）</option>
+              <option value="split-ai">AI 切割（輸出 JSON 給外部 AI）</option>
+            </select>
           </div>
 
-          <div class="tool-section" style="margin-top: 16px;">
-            <div class="result-header">
-              <h3>批量壓縮轉檔</h3>
-            </div>
-
-            <div class="upload-area" id="upload-area-batch" style="margin-top: 12px;">
-              <div class="upload-icon">批量</div>
-              <div class="upload-text">拖曳多張圖片到這裡</div>
-              <div class="upload-hint">會套用上方設定逐張轉檔，完成後自動下載</div>
-              <input type="file" id="img-compress-batch-input" accept="image/*,.heic,.heif,.hif" multiple style="display:none;">
-              <button class="btn btn-primary" id="btn-compress-batch-select" style="margin-top: 16px;">
-                選擇多張圖片
-              </button>
-            </div>
-
-            <div class="tool-actions" style="margin-top: 10px;">
-              <label style="display:flex; align-items:center; gap:8px;">
-                <input type="checkbox" id="compress-batch-auto-download" checked>
-                完成後自動下載（ZIP）
-              </label>
-              <button class="btn btn-secondary" id="btn-compress-batch-clear">清空批量清單</button>
-            </div>
-
-            <div id="compress-batch-status" class="batch-status">尚未加入批量任務</div>
-            <div id="compress-batch-list" class="batch-list"></div>
-          </div>
-
-          <div id="compress-result" style="display:none; margin-top: 24px;">
-            <div class="result-header">
-              <h3>壓縮 + 轉檔結果</h3>
-            </div>
-
-            <div class="result-stats">
-              <div class="stat-item">
-                <div class="stat-label">原始大小</div>
-                <div class="stat-value" id="size-original">-</div>
+          <div id="bg-auto-controls" class="mode-controls">
+            <div class="bg-controls-grid">
+              <div class="bg-control-item">
+                <label for="bg-auto-tolerance">色差容差：<span id="bg-auto-tolerance-val">28</span></label>
+                <input id="bg-auto-tolerance" class="bg-control-input" type="range" min="8" max="80" step="1" value="28">
               </div>
-              <div class="stat-arrow">→</div>
-              <div class="stat-item">
-                <div class="stat-label">壓縮後</div>
-                <div class="stat-value" id="size-compressed">-</div>
+              <div class="bg-control-item">
+                <label for="bg-auto-edge">邊緣採樣：<span id="bg-auto-edge-val">4</span>%</label>
+                <input id="bg-auto-edge" class="bg-control-input" type="range" min="1" max="20" step="1" value="4">
               </div>
-              <div class="stat-item stat-highlight">
-                <div class="stat-label">節省空間</div>
-                <div class="stat-value" id="size-saved">-</div>
+              <div class="bg-control-item">
+                <label for="bg-auto-feather">羽化：<span id="bg-auto-feather-val">1</span></label>
+                <input id="bg-auto-feather" class="bg-control-input" type="range" min="0" max="6" step="1" value="1">
               </div>
-            </div>
-
-            <div class="image-comparison" style="margin-top: 24px;">
-              <div class="comparison-item">
-                <div class="comparison-label">原始圖片</div>
-                <div class="image-wrapper">
-                  <img id="img-original" class="preview-image" alt="原始圖片">
-                </div>
-                <div class="image-info" id="info-original">-</div>
-              </div>
-
-              <div class="comparison-item">
-                <div class="comparison-label">壓縮後</div>
-                <div class="image-wrapper">
-                  <img id="img-preview" class="preview-image" alt="壓縮後">
-                </div>
-                <div class="image-info" id="info-compressed">-</div>
-              </div>
-            </div>
-
-            <div class="tool-actions" style="margin-top: 24px;">
-              <a id="download-compress" class="btn btn-success" download="compressed.jpg">下載壓縮圖片</a>
-              <button class="btn btn-secondary" id="btn-compress-reset">重新選擇</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="image-tab-remove-bg" class="image-tab-panel">
-        <div class="tool-section">
-          <div class="upload-area" id="bg-upload-area">
-            <div class="upload-icon">去背</div>
-            <div class="upload-text">上傳要去背的圖片（可多選）</div>
-            <div class="upload-hint">支援單張與批量，建議 PNG/JPG/WebP</div>
-            <input type="file" id="bg-remove-input" accept="image/*" multiple style="display:none;">
-            <button class="btn btn-primary" id="btn-bg-select" style="margin-top:16px;">選擇圖片</button>
-          </div>
-        </div>
-
-        <div class="tool-section">
-          <div class="bg-controls-grid">
-            <div class="bg-control-item">
-              <label for="bg-mode-select">模式</label>
-              <select id="bg-mode-select" class="bg-control-input">
-                <option value="auto">自動去背（本地演算法）</option>
-                <option value="manual">手動去背（筆刷保留/移除）</option>
-                <option value="ai">AI 去背（輸出 JSON 給外部 AI）</option>
-                <option value="split-manual">手動切割（拖曳框選）</option>
-                <option value="split-smart">智慧切割（留白 + 網格）</option>
-                <option value="split-ai">AI 切割（輸出 JSON 給外部 AI）</option>
-              </select>
-            </div>
-            <div class="bg-control-item">
-              <label for="bg-auto-tolerance">色差容差：<span id="bg-auto-tolerance-val">28</span></label>
-              <input id="bg-auto-tolerance" class="bg-control-input" type="range" min="8" max="80" step="1" value="28">
-            </div>
-            <div class="bg-control-item">
-              <label for="bg-auto-edge">邊緣採樣：<span id="bg-auto-edge-val">4</span>%</label>
-              <input id="bg-auto-edge" class="bg-control-input" type="range" min="1" max="20" step="1" value="4">
-            </div>
-            <div class="bg-control-item">
-              <label for="bg-auto-feather">羽化：<span id="bg-auto-feather-val">1</span></label>
-              <input id="bg-auto-feather" class="bg-control-input" type="range" min="0" max="6" step="1" value="1">
             </div>
           </div>
 
@@ -441,36 +365,121 @@ function renderImageTools(container) {
 
           <div id="bg-split-controls" class="mode-controls" style="display:none;">
             <div class="bg-controls-grid">
-              <div class="bg-control-item">
-                <label for="bg-split-rows">智慧切割列數</label>
+              <div class="bg-control-item" data-visible-modes="split-manual">
+                <label>手動切割工具</label>
+                <div class="capsule-group">
+                  <label class="capsule-option">
+                    <input type="radio" name="bg-split-draw-mode" value="rect">
+                    <span>拖曳框選</span>
+                  </label>
+                  <label class="capsule-option">
+                    <input type="radio" name="bg-split-draw-mode" value="line">
+                    <span>拖曳線條切割</span>
+                  </label>
+                  <label class="capsule-option">
+                    <input type="radio" name="bg-split-draw-mode" value="object" checked>
+                    <span>點擊物件自動框選</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="bg-control-item" data-visible-modes="split-smart">
+                <label for="bg-split-rows">直向切幾份（列）</label>
                 <input id="bg-split-rows" class="bg-control-input" type="number" min="1" max="8" step="1" value="2">
               </div>
-              <div class="bg-control-item">
-                <label for="bg-split-cols">智慧切割欄數</label>
+              <div class="bg-control-item" data-visible-modes="split-smart">
+                <label for="bg-split-cols">橫向切幾份（欄）</label>
                 <input id="bg-split-cols" class="bg-control-input" type="number" min="1" max="8" step="1" value="2">
               </div>
+              <div class="bg-control-item" data-visible-modes="split-manual">
+                <label for="bg-split-center-width">置中框寬度：<span id="bg-split-center-width-val">80</span>%</label>
+                <input id="bg-split-center-width" class="bg-control-input" type="range" min="10" max="100" step="1" value="80">
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-manual">
+                <label for="bg-split-center-height">置中框高度：<span id="bg-split-center-height-val">80</span>%</label>
+                <input id="bg-split-center-height" class="bg-control-input" type="range" min="10" max="100" step="1" value="80">
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-manual" data-visible-draw-modes="object">
+                <label for="bg-split-object-padding">點擊物件留白：<span id="bg-split-object-padding-val">20</span>px</label>
+                <input id="bg-split-object-padding" class="bg-control-input" type="range" min="0" max="80" step="1" value="20">
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-manual" data-visible-draw-modes="object">
+                <label for="bg-split-object-alpha">物件偵測透明閾值：<span id="bg-split-object-alpha-val">24</span></label>
+                <input id="bg-split-object-alpha" class="bg-control-input" type="range" min="1" max="120" step="1" value="24">
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-manual split-smart">
+                <label for="bg-split-object-min-area">最小物件面積：<span id="bg-split-object-min-area-val">0.25</span>%</label>
+                <input id="bg-split-object-min-area" class="bg-control-input" type="range" min="0.05" max="8" step="0.05" value="0.25">
+              </div>
               <div class="bg-control-item">
+                <label for="bg-split-uniform-output">輸出尺寸統一</label>
+                <select id="bg-split-uniform-output" class="bg-control-input">
+                  <option value="none">不統一（原切割大小）</option>
+                  <option value="piece-square">每張各自正方形（主體置中）</option>
+                  <option value="max-rect">統一為最大寬高</option>
+                  <option value="max-square">統一為最大正方形</option>
+                </select>
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-smart">
                 <label for="bg-split-gap-threshold">留白偵測閾值：<span id="bg-split-gap-threshold-val">10</span></label>
                 <input id="bg-split-gap-threshold" class="bg-control-input" type="range" min="2" max="40" step="1" value="10">
               </div>
-              <div class="bg-control-item">
+              <div class="bg-control-item" data-visible-modes="split-smart">
                 <label for="bg-split-min-piece">最小碎片：<span id="bg-split-min-piece-val">5</span>%</label>
                 <input id="bg-split-min-piece" class="bg-control-input" type="range" min="1" max="20" step="1" value="5">
               </div>
+              <div class="bg-control-item" data-visible-modes="split-manual split-smart">
+                <label for="bg-split-seam-pad">接縫補償（px）：<span id="bg-split-seam-pad-val">0</span></label>
+                <input id="bg-split-seam-pad" class="bg-control-input" type="range" min="0" max="6" step="1" value="0">
+              </div>
               <div class="bg-control-item">
+                <label style="display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input id="bg-split-trim-edges" type="checkbox" checked>
+                  切割輸出自動修剪白邊
+                </label>
+                <span class="mode-note" style="margin-top:4px;">去除 1px~多 px 的重複邊緣（可關閉，保留原始切邊）</span>
+              </div>
+              <div class="bg-control-item">
+                <label for="bg-split-trim-edge-tolerance">修剪容差：<span id="bg-split-trim-edge-tolerance-val">10</span></label>
+                <input id="bg-split-trim-edge-tolerance" class="bg-control-input" type="range" min="1" max="30" step="1" value="10">
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-smart">
                 <label style="display:flex; align-items:center; gap:8px; margin-bottom:0;">
                   <input id="bg-split-detect-gaps" type="checkbox" checked>
                   智慧模式優先偵測留白分隔線
                 </label>
               </div>
+              <div class="bg-control-item" data-visible-modes="split-manual">
+                <label style="display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input id="bg-split-snap-pixel" type="checkbox" checked>
+                  啟用像素邊界對齊（建議打開）
+                </label>
+              </div>
+              <div class="bg-control-item" data-visible-modes="split-manual">
+                <label style="display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input id="bg-split-center-snap" type="checkbox" checked>
+                  拖曳時吸附畫面中心線
+                </label>
+              </div>
             </div>
             <div class="tool-actions" style="margin-top:10px;">
+              <button id="bg-split-add-centered" class="btn btn-secondary" data-visible-modes="split-manual">新增置中切割框</button>
+              <button id="bg-split-center-selected" class="btn btn-secondary" data-visible-modes="split-manual">目前切割框置中</button>
+              <button id="bg-split-detect-all-objects" class="btn btn-secondary" data-visible-modes="split-manual split-smart">自動分離全部物件</button>
               <button id="bg-split-clear-rects" class="btn btn-secondary">清空切割框</button>
               <button id="bg-split-download-current" class="btn btn-success">下載目前切割（ZIP）</button>
               <button id="bg-split-download-all" class="btn btn-secondary">下載全部切割（ZIP）</button>
             </div>
-            <p id="bg-split-mode-note" class="mode-note">手動切割：在左側原圖拖曳建立切割框。智慧切割：可自動偵測留白區域並切塊。</p>
-          </div>
+            <div class="bg-control-item" style="margin-top:10px;">
+              <label style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                <input id="bg-split-use-custom-names" type="checkbox">
+                下載時套用批次命名（一行一個）
+              </label>
+              <textarea id="bg-split-custom-names" class="bg-textarea mono" rows="5" placeholder="例如：&#10;hero_banner&#10;feature_card_01&#10;feature_card_02"></textarea>
+              <p class="mode-note">貼上名稱後，切割下載會依序套用，不需逐張改名。</p>
+            </div>
+            <p id="bg-split-mode-note" class="mode-note">手動切割：框線可拖曳與調整。智慧切割：調整參數時即時預覽切割結果。</p>
+            </div>
 
           <div class="tool-actions" style="margin-top: 12px;">
             <button id="bg-process-current" class="btn btn-primary">套用到目前圖片</button>
@@ -533,31 +542,128 @@ function renderImageTools(container) {
       <style>
         .image-tools-page .tool-header h1 { margin-bottom: 8px; }
 
-        .image-tool-tabs {
-          display: flex;
-          gap: 8px;
-          margin-bottom: 16px;
-          flex-wrap: wrap;
+        .image-unified-panel + .image-unified-panel {
+          margin-top: 16px;
         }
 
-        .image-tab-btn {
+        #image-tab-compress {
+          display: grid;
+          grid-template-columns: minmax(320px, 42%) minmax(0, 1fr);
+          gap: 14px;
+          align-items: start;
+        }
+
+        #image-tab-compress > .tool-section:first-child {
+          grid-column: 1 / -1;
+        }
+
+        #image-tab-compress > .tool-section:nth-child(2) {
+          grid-column: 1;
+        }
+
+        #image-tab-compress > .tool-section:nth-child(3) {
+          grid-column: 2;
+        }
+
+        .bg-mode-bar {
+          margin-top: 12px;
           border: 1px solid var(--color-border);
+          border-radius: 10px;
+          padding: 10px;
           background: var(--color-surface);
-          color: var(--color-text);
-          padding: 10px 14px;
-          border-radius: 8px;
-          font-size: 14px;
-          cursor: pointer;
         }
 
-        .image-tab-btn.active {
+        .mode-bar-title {
+          display: block;
+          margin-bottom: 8px;
+          font-size: 12px;
+          color: var(--color-text-secondary);
+          font-weight: 600;
+        }
+
+        .bg-mode-pill-group {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+
+        .bg-mode-pill {
+          border: 1px solid var(--color-border);
+          background: var(--color-bg);
+          color: var(--color-text);
+          border-radius: 999px;
+          padding: 8px 12px;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+          line-height: 1;
+        }
+
+        .bg-mode-pill:hover {
           border-color: var(--color-primary);
+        }
+
+        .bg-mode-pill.active {
           color: var(--color-primary);
+          border-color: rgba(59, 130, 246, 0.55);
           background: rgba(59, 130, 246, 0.08);
         }
 
-        .image-tab-panel { display: none; }
-        .image-tab-panel.active { display: block; }
+        .capsule-group {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+
+        .capsule-option {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          cursor: pointer;
+        }
+
+        .capsule-option input {
+          position: absolute;
+          opacity: 0;
+          pointer-events: none;
+        }
+
+        .capsule-option span {
+          display: inline-flex;
+          align-items: center;
+          border-radius: 999px;
+          border: 1px solid var(--color-border);
+          background: var(--color-bg);
+          color: var(--color-text);
+          font-size: 12px;
+          font-weight: 600;
+          padding: 7px 12px;
+          line-height: 1;
+          user-select: none;
+          transition: border-color 0.2s, color 0.2s, background 0.2s;
+        }
+
+        .capsule-option input:checked + span {
+          color: var(--color-primary);
+          border-color: rgba(59, 130, 246, 0.55);
+          background: rgba(59, 130, 246, 0.08);
+        }
+
+        .sr-only {
+          position: absolute !important;
+          width: 1px !important;
+          height: 1px !important;
+          padding: 0 !important;
+          margin: -1px !important;
+          overflow: hidden !important;
+          clip: rect(0, 0, 0, 0) !important;
+          border: 0 !important;
+          white-space: nowrap !important;
+        }
+
+        .mode-hidden {
+          display: none !important;
+        }
 
         .upload-area {
           border: 2px dashed var(--color-border);
@@ -691,6 +797,7 @@ function renderImageTools(container) {
           top: 50%;
           transform: translate(-50%, -50%);
           pointer-events: none;
+          z-index: 3;
         }
 
         #bg-original-canvas {
@@ -837,8 +944,8 @@ function renderImageTools(container) {
 
         .bg-main-layout {
           display: grid;
-          grid-template-columns: minmax(220px, 280px) 1fr;
-          gap: 14px;
+          grid-template-columns: minmax(0, 1fr);
+          gap: 12px;
         }
 
         .compress-controls-grid {
@@ -1002,6 +1109,15 @@ function renderImageTools(container) {
         }
 
         @media (max-width: 1000px) {
+          #image-tab-compress {
+            grid-template-columns: 1fr;
+          }
+
+          #image-tab-compress > .tool-section:nth-child(2),
+          #image-tab-compress > .tool-section:nth-child(3) {
+            grid-column: 1;
+          }
+
           .bg-main-layout {
             grid-template-columns: 1fr;
           }
@@ -1009,36 +1125,6 @@ function renderImageTools(container) {
       </style>
     </div>
   `;
-}
-
-/**
- * 分頁切換
- */
-function setupToolTabs(initialTab = 'compress') {
-  const tabButtons = Array.from(document.querySelectorAll('.image-tab-btn'));
-  const panels = {
-    compress: document.getElementById('image-tab-compress'),
-    'remove-bg': document.getElementById('image-tab-remove-bg')
-  };
-
-  const activateTab = (tab) => {
-    const target = panels[tab] ? tab : 'compress';
-    tabButtons.forEach((item) => {
-      item.classList.toggle('active', item.dataset.imageTab === target);
-    });
-    Object.entries(panels).forEach(([key, panel]) => {
-      if (!panel) return;
-      panel.classList.toggle('active', key === target);
-    });
-  };
-
-  tabButtons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activateTab(btn.dataset.imageTab);
-    });
-  });
-
-  activateTab(initialTab);
 }
 
 /**
@@ -1208,6 +1294,8 @@ async function enqueueUnifiedFiles(files) {
     showToast(`略過 ${rejectedCount} 張超過 30MB 的圖片`, 'warning');
   }
 
+  await syncUnifiedFilesToRemoveJobs(accepted);
+
   renderUnifiedList();
 
   if (moduleState.unified.autoRun) {
@@ -1221,7 +1309,14 @@ function clearUnifiedJobs() {
     return;
   }
   moduleState.unified.jobs = [];
+  clearAllRemoveJobs();
   renderUnifiedList();
+}
+
+async function syncUnifiedFilesToRemoveJobs(files) {
+  const normalized = Array.isArray(files) ? files.filter((file) => isLikelyImageFile(file)) : [];
+  if (!normalized.length) return;
+  await addRemoveFiles(normalized, { silent: true });
 }
 
 function getUnifiedSettings() {
@@ -2254,30 +2349,36 @@ function setupBackgroundRemover() {
   const input = document.getElementById('bg-remove-input');
   const uploadArea = document.getElementById('bg-upload-area');
   const selectBtn = document.getElementById('btn-bg-select');
+  const splitDrawModeRadios = document.querySelectorAll('input[name="bg-split-draw-mode"]');
+  const bind = (el, event, handler) => {
+    if (!el) return;
+    el.addEventListener(event, handler);
+  };
 
-  if (!input || !uploadArea || !selectBtn) return;
-
-  selectBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    input.click();
-  });
-
-  uploadArea.addEventListener('click', (e) => {
-    if (e.target === uploadArea || e.target.closest('.upload-icon, .upload-text, .upload-hint')) {
+  if (input && uploadArea && selectBtn) {
+    bind(selectBtn, 'click', (e) => {
+      e.stopPropagation();
       input.click();
-    }
-  });
+    });
 
-  bindDragAndDrop(uploadArea, async (files) => {
-    await addRemoveFiles(Array.from(files));
-  });
+    bind(uploadArea, 'click', (e) => {
+      if (e.target === uploadArea || e.target.closest('.upload-icon, .upload-text, .upload-hint')) {
+        input.click();
+      }
+    });
 
-  input.addEventListener('change', async () => {
-    await addRemoveFiles(Array.from(input.files || []));
-    input.value = '';
-  });
+    bindDragAndDrop(uploadArea, async (files) => {
+      await addRemoveFiles(Array.from(files));
+    });
+
+    bind(input, 'change', async () => {
+      await addRemoveFiles(Array.from(input.files || []));
+      input.value = '';
+    });
+  }
 
   const modeSelect = document.getElementById('bg-mode-select');
+  const modePills = document.querySelectorAll('.bg-mode-pill');
   const tolerance = document.getElementById('bg-auto-tolerance');
   const edge = document.getElementById('bg-auto-edge');
   const feather = document.getElementById('bg-auto-feather');
@@ -2287,54 +2388,193 @@ function setupBackgroundRemover() {
   const splitGapThreshold = document.getElementById('bg-split-gap-threshold');
   const splitMinPiece = document.getElementById('bg-split-min-piece');
   const splitDetectGaps = document.getElementById('bg-split-detect-gaps');
+  const splitSeamPad = document.getElementById('bg-split-seam-pad');
+  const splitTrimEdges = document.getElementById('bg-split-trim-edges');
+  const splitTrimEdgeTolerance = document.getElementById('bg-split-trim-edge-tolerance');
+  const splitSnapPixel = document.getElementById('bg-split-snap-pixel');
+  const splitCenterSnap = document.getElementById('bg-split-center-snap');
+  const splitCenterWidth = document.getElementById('bg-split-center-width');
+  const splitCenterHeight = document.getElementById('bg-split-center-height');
+  const splitObjectPadding = document.getElementById('bg-split-object-padding');
+  const splitObjectAlpha = document.getElementById('bg-split-object-alpha');
+  const splitObjectMinArea = document.getElementById('bg-split-object-min-area');
+  const splitUniformOutput = document.getElementById('bg-split-uniform-output');
+  const splitAddCenteredBtn = document.getElementById('bg-split-add-centered');
+  const splitCenterSelectedBtn = document.getElementById('bg-split-center-selected');
+  const splitDetectAllObjectsBtn = document.getElementById('bg-split-detect-all-objects');
+  const splitUseCustomNames = document.getElementById('bg-split-use-custom-names');
+  const splitCustomNames = document.getElementById('bg-split-custom-names');
 
-  modeSelect.addEventListener('change', () => {
-    moduleState.remove.mode = modeSelect.value;
-    updateModePanels();
-    renderActiveJobPreview();
-  });
+  if (!modeSelect && !modePills.length) {
+    showToast('背景移除核心控制項缺少，部分功能將停用', 'warning');
+  } else {
+    bind(modeSelect, 'change', () => {
+      setRemoveMode(modeSelect.value);
+    });
+    modePills.forEach((pill) => {
+      bind(pill, 'click', () => {
+        setRemoveMode(pill.dataset.mode || 'auto');
+      });
+    });
+  }
 
-  tolerance.addEventListener('input', () => {
+  bind(tolerance, 'input', () => {
     moduleState.remove.auto.tolerance = Number(tolerance.value);
     setText('bg-auto-tolerance-val', String(moduleState.remove.auto.tolerance));
+    scheduleAutoPreviewForActiveJob();
   });
-  edge.addEventListener('input', () => {
+  bind(edge, 'input', () => {
     moduleState.remove.auto.edgePercent = Number(edge.value);
     setText('bg-auto-edge-val', String(moduleState.remove.auto.edgePercent));
+    scheduleAutoPreviewForActiveJob();
   });
-  feather.addEventListener('input', () => {
+  bind(feather, 'input', () => {
     moduleState.remove.auto.feather = Number(feather.value);
     setText('bg-auto-feather-val', String(moduleState.remove.auto.feather));
+    scheduleAutoPreviewForActiveJob();
   });
-  brush.addEventListener('input', () => {
+  bind(brush, 'input', () => {
     moduleState.remove.manual.brushSize = Number(brush.value);
     setText('bg-brush-size-val', String(moduleState.remove.manual.brushSize));
   });
-  splitRows.addEventListener('input', () => {
+  bind(splitRows, 'input', () => {
     moduleState.remove.split.rows = clamp(Number(splitRows.value) || 2, 1, 8);
+    scheduleSmartSplitPreviewForActiveJob();
   });
-  splitCols.addEventListener('input', () => {
+  bind(splitCols, 'input', () => {
     moduleState.remove.split.cols = clamp(Number(splitCols.value) || 2, 1, 8);
+    scheduleSmartSplitPreviewForActiveJob();
   });
-  splitGapThreshold.addEventListener('input', () => {
+  bind(splitGapThreshold, 'input', () => {
     moduleState.remove.split.gapThreshold = clamp(Number(splitGapThreshold.value) || 10, 2, 40);
     setText('bg-split-gap-threshold-val', String(moduleState.remove.split.gapThreshold));
+    scheduleSmartSplitPreviewForActiveJob();
   });
-  splitMinPiece.addEventListener('input', () => {
+  bind(splitMinPiece, 'input', () => {
     moduleState.remove.split.minPiecePercent = clamp(Number(splitMinPiece.value) || 5, 1, 20);
     setText('bg-split-min-piece-val', String(moduleState.remove.split.minPiecePercent));
+    scheduleSmartSplitPreviewForActiveJob();
   });
-  splitDetectGaps.addEventListener('change', () => {
+  bind(splitDetectGaps, 'change', () => {
     moduleState.remove.split.detectGaps = !!splitDetectGaps.checked;
+    scheduleSmartSplitPreviewForActiveJob();
+  });
+  if (splitSeamPad) {
+    bind(splitSeamPad, 'input', () => {
+      moduleState.remove.split.seamPad = clamp(Number(splitSeamPad.value) || 0, 0, 6);
+      setText('bg-split-seam-pad-val', String(moduleState.remove.split.seamPad));
+    });
+    setText('bg-split-seam-pad-val', String(moduleState.remove.split.seamPad));
+  }
+  if (splitTrimEdges) {
+    moduleState.remove.split.trimEdges = !!splitTrimEdges.checked;
+    bind(splitTrimEdges, 'change', () => {
+      moduleState.remove.split.trimEdges = !!splitTrimEdges.checked;
+    });
+  }
+  if (splitTrimEdgeTolerance) {
+    moduleState.remove.split.trimEdgeTolerance = clamp(Number(splitTrimEdgeTolerance.value) || 10, 1, 30);
+    bind(splitTrimEdgeTolerance, 'input', () => {
+      moduleState.remove.split.trimEdgeTolerance = clamp(Number(splitTrimEdgeTolerance.value) || 10, 1, 30);
+      setText('bg-split-trim-edge-tolerance-val', String(moduleState.remove.split.trimEdgeTolerance));
+    });
+    setText('bg-split-trim-edge-tolerance-val', String(moduleState.remove.split.trimEdgeTolerance));
+  }
+  if (splitSnapPixel) {
+    bind(splitSnapPixel, 'change', () => {
+      moduleState.remove.split.snapToPixel = !!splitSnapPixel.checked;
+    });
+    moduleState.remove.split.snapToPixel = !!splitSnapPixel.checked;
+  }
+  if (splitCenterSnap) {
+    bind(splitCenterSnap, 'change', () => {
+      moduleState.remove.split.centerSnap = !!splitCenterSnap.checked;
+      drawMaskOverlay(getActiveJob());
+    });
+    moduleState.remove.split.centerSnap = !!splitCenterSnap.checked;
+  }
+  if (splitCenterWidth) {
+    bind(splitCenterWidth, 'input', () => {
+      moduleState.remove.split.centerWidthPercent = clamp(Number(splitCenterWidth.value) || 80, 10, 100);
+      setText('bg-split-center-width-val', String(moduleState.remove.split.centerWidthPercent));
+    });
+    setText('bg-split-center-width-val', String(moduleState.remove.split.centerWidthPercent));
+  }
+  if (splitCenterHeight) {
+    bind(splitCenterHeight, 'input', () => {
+      moduleState.remove.split.centerHeightPercent = clamp(Number(splitCenterHeight.value) || 80, 10, 100);
+      setText('bg-split-center-height-val', String(moduleState.remove.split.centerHeightPercent));
+    });
+    setText('bg-split-center-height-val', String(moduleState.remove.split.centerHeightPercent));
+  }
+  if (splitObjectPadding) {
+    bind(splitObjectPadding, 'input', () => {
+      moduleState.remove.split.objectPaddingPx = clamp(Number(splitObjectPadding.value) || 20, 0, 80);
+      setText('bg-split-object-padding-val', String(moduleState.remove.split.objectPaddingPx));
+    });
+    setText('bg-split-object-padding-val', String(moduleState.remove.split.objectPaddingPx));
+  }
+  if (splitObjectAlpha) {
+    bind(splitObjectAlpha, 'input', () => {
+      moduleState.remove.split.objectAlphaThreshold = clamp(Number(splitObjectAlpha.value) || 24, 1, 120);
+      setText('bg-split-object-alpha-val', String(moduleState.remove.split.objectAlphaThreshold));
+    });
+    setText('bg-split-object-alpha-val', String(moduleState.remove.split.objectAlphaThreshold));
+  }
+  if (splitObjectMinArea) {
+    bind(splitObjectMinArea, 'input', () => {
+      const next = clamp(Number(splitObjectMinArea.value) || 0.25, 0.05, 8);
+      moduleState.remove.split.objectMinAreaPercent = next;
+      setText('bg-split-object-min-area-val', formatDecimalLabel(next, 2));
+    });
+    splitObjectMinArea.value = String(moduleState.remove.split.objectMinAreaPercent);
+    setText('bg-split-object-min-area-val', formatDecimalLabel(moduleState.remove.split.objectMinAreaPercent, 2));
+  }
+  if (splitUniformOutput) {
+    bind(splitUniformOutput, 'change', () => {
+      const value = String(splitUniformOutput.value || 'none');
+      moduleState.remove.split.uniformOutput = value === 'max-square' || value === 'max-rect' || value === 'piece-square'
+        ? value
+        : 'none';
+    });
+    splitUniformOutput.value = moduleState.remove.split.uniformOutput;
+  }
+  splitDrawModeRadios.forEach((radio) => {
+    radio.checked = radio.value === moduleState.remove.split.drawMode;
+  });
+  bind(splitAddCenteredBtn, 'click', addCenteredSplitRect);
+  bind(splitCenterSelectedBtn, 'click', centerSelectedSplitRect);
+  bind(splitDetectAllObjectsBtn, 'click', () => detectAllSplitObjectsForActiveJob());
+  bind(splitUseCustomNames, 'change', () => {
+    renderSplitResults(getActiveJob());
+  });
+  bind(splitCustomNames, 'input', () => {
+    renderSplitResults(getActiveJob());
+  });
+
+  splitDrawModeRadios.forEach((radio) => {
+    bind(radio, 'change', () => {
+      if (!radio.checked) return;
+      const value = String(radio.value || 'rect');
+      moduleState.remove.split.drawMode = value === 'line' || value === 'object' ? value : 'rect';
+      moduleState.remove.split.tempRect = null;
+      moduleState.remove.split.tempLine = null;
+      moduleState.remove.split.drawing = false;
+      moduleState.remove.split.interaction = null;
+      moduleState.remove.split.interactionHit = null;
+      updateModePanels();
+      drawMaskOverlay(getActiveJob());
+      renderActiveJobPreview();
+    });
   });
 
   const toolErase = document.getElementById('bg-tool-erase');
   const toolKeep = document.getElementById('bg-tool-keep');
-  toolErase.addEventListener('click', () => setManualTool('erase'));
-  toolKeep.addEventListener('click', () => setManualTool('keep'));
+  bind(toolErase, 'click', () => setManualTool('erase'));
+  bind(toolKeep, 'click', () => setManualTool('keep'));
 
   const jobsList = document.getElementById('bg-jobs-list');
-  jobsList.addEventListener('click', (e) => {
+  bind(jobsList, 'click', (e) => {
     const removeBtn = e.target.closest('[data-action="remove"]');
     if (removeBtn) {
       e.stopPropagation();
@@ -2348,29 +2588,29 @@ function setupBackgroundRemover() {
     }
   });
 
-  document.getElementById('bg-process-current').addEventListener('click', () => processCurrentByMode());
-  document.getElementById('bg-process-all').addEventListener('click', () => processAllByMode());
-  document.getElementById('bg-reset-current').addEventListener('click', () => resetCurrentMask());
-  document.getElementById('bg-clear-all').addEventListener('click', () => clearAllRemoveJobs());
-  document.getElementById('bg-download-current').addEventListener('click', () => downloadCurrentResult());
-  document.getElementById('bg-download-all').addEventListener('click', () => downloadAllResults());
+  bind(document.getElementById('bg-process-current'), 'click', () => processCurrentByMode());
+  bind(document.getElementById('bg-process-all'), 'click', () => processAllByMode());
+  bind(document.getElementById('bg-reset-current'), 'click', () => resetCurrentMask());
+  bind(document.getElementById('bg-clear-all'), 'click', () => clearAllRemoveJobs());
+  bind(document.getElementById('bg-download-current'), 'click', () => downloadCurrentResult());
+  bind(document.getElementById('bg-download-all'), 'click', () => downloadAllResults());
 
-  document.getElementById('bg-ai-generate-current').addEventListener('click', () => generateAiJsonByMode('current'));
-  document.getElementById('bg-ai-generate-all').addEventListener('click', () => generateAiJsonByMode('all'));
-  document.getElementById('bg-ai-copy-json').addEventListener('click', copyAiJsonToClipboard);
-  document.getElementById('bg-ai-download-json').addEventListener('click', downloadAiRequestJsonFile);
-  document.getElementById('bg-ai-load-response-file').addEventListener('click', () => {
+  bind(document.getElementById('bg-ai-generate-current'), 'click', () => generateAiJsonByMode('current'));
+  bind(document.getElementById('bg-ai-generate-all'), 'click', () => generateAiJsonByMode('all'));
+  bind(document.getElementById('bg-ai-copy-json'), 'click', copyAiJsonToClipboard);
+  bind(document.getElementById('bg-ai-download-json'), 'click', downloadAiRequestJsonFile);
+  bind(document.getElementById('bg-ai-load-response-file'), 'click', () => {
     const inputFile = document.getElementById('bg-ai-response-file');
     if (inputFile) inputFile.click();
   });
-  document.getElementById('bg-ai-response-file').addEventListener('change', loadAiResponseFile);
-  document.getElementById('bg-ai-apply-json').addEventListener('click', applyAiResponseJsonByMode);
-  document.getElementById('bg-split-clear-rects').addEventListener('click', clearCurrentSplitRects);
-  document.getElementById('bg-split-download-current').addEventListener('click', downloadCurrentSplitZip);
-  document.getElementById('bg-split-download-all').addEventListener('click', downloadAllSplitZip);
+  bind(document.getElementById('bg-ai-response-file'), 'change', loadAiResponseFile);
+  bind(document.getElementById('bg-ai-apply-json'), 'click', applyAiResponseJsonByMode);
+  bind(document.getElementById('bg-split-clear-rects'), 'click', clearCurrentSplitRects);
+  bind(document.getElementById('bg-split-download-current'), 'click', downloadCurrentSplitZip);
+  bind(document.getElementById('bg-split-download-all'), 'click', downloadAllSplitZip);
 
   setupManualCanvasDrawing();
-  updateModePanels();
+  setRemoveMode(moduleState.remove.mode);
   renderJobsList();
   renderActiveJobPreview();
 }
@@ -2380,19 +2620,205 @@ function setText(id, text) {
   if (el) el.textContent = text;
 }
 
+function formatDecimalLabel(value, digits = 2) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '0';
+  return n.toFixed(digits).replace(/\.?0+$/, '');
+}
+
+function scheduleAutoPreviewForActiveJob(force = false) {
+  if (moduleState.remove.mode !== 'auto') return;
+  const job = getActiveJob();
+  if (!job) return;
+
+  if (autoPreviewDebounceTimer) {
+    clearTimeout(autoPreviewDebounceTimer);
+    autoPreviewDebounceTimer = null;
+  }
+
+  const delay = force ? 0 : 120;
+  autoPreviewDebounceTimer = setTimeout(async () => {
+    autoPreviewDebounceTimer = null;
+    if (moduleState.remove.mode !== 'auto') return;
+    const active = getActiveJob();
+    if (!active) return;
+    try {
+      active.status = 'processing';
+      active.statusLabel = '自動預覽中';
+      renderJobsList();
+      await applyAutoMask(active);
+      active.statusLabel = '自動預覽完成';
+      renderJobsList();
+      renderActiveJobPreview();
+    } catch (error) {
+      console.error('自動預覽失敗:', error);
+      active.status = 'error';
+      active.statusLabel = '自動預覽失敗';
+      renderJobsList();
+    }
+  }, delay);
+}
+
+function scheduleSmartSplitPreviewForActiveJob(force = false) {
+  if (moduleState.remove.mode !== 'split-smart') return;
+  const job = getActiveJob();
+  if (!job) return;
+
+  if (smartSplitPreviewDebounceTimer) {
+    clearTimeout(smartSplitPreviewDebounceTimer);
+    smartSplitPreviewDebounceTimer = null;
+  }
+
+  const delay = force ? 0 : 120;
+  smartSplitPreviewDebounceTimer = setTimeout(async () => {
+    smartSplitPreviewDebounceTimer = null;
+    if (moduleState.remove.mode !== 'split-smart') return;
+    const active = getActiveJob();
+    if (!active) return;
+    try {
+      active.status = 'processing';
+      active.statusLabel = '智慧切割預覽中';
+      renderJobsList();
+      await applySmartSplit(active);
+      active.statusLabel = `智慧切割預覽 ${active.splitRects.length} 區`;
+      renderJobsList();
+      renderActiveJobPreview();
+    } catch (error) {
+      console.error('智慧切割預覽失敗:', error);
+      active.status = 'error';
+      active.statusLabel = '智慧切割預覽失敗';
+      renderJobsList();
+    }
+  }, delay);
+}
+
+function addCenteredSplitRect() {
+  const job = getActiveJob();
+  if (!job) {
+    showToast('請先選擇圖片', 'warning');
+    return;
+  }
+
+  const split = moduleState.remove.split;
+  split.drawMode = 'rect';
+  document.querySelectorAll('input[name="bg-split-draw-mode"]').forEach((radio) => {
+    radio.checked = radio.value === 'rect';
+  });
+  updateModePanels();
+
+  const widthPercent = clamp(Number(split.centerWidthPercent) || 80, 10, 100);
+  const heightPercent = clamp(Number(split.centerHeightPercent) || 80, 10, 100);
+  const w = clamp(Math.round(job.width * (widthPercent / 100)), 1, job.width);
+  const h = clamp(Math.round(job.height * (heightPercent / 100)), 1, job.height);
+  const x = clamp(Math.round((job.width - w) / 2), 0, Math.max(0, job.width - w));
+  const y = clamp(Math.round((job.height - h) / 2), 0, Math.max(0, job.height - h));
+
+  if (!Array.isArray(job.splitRects)) job.splitRects = [];
+  job.splitRects.push({ x, y, w, h });
+  clearSplitOutputs(job);
+  job.splitRectSource = 'manual';
+
+  split.selectedRectIndex = job.splitRects.length - 1;
+  split.selectedLineType = null;
+  split.selectedLineIndex = -1;
+  split.tempRect = null;
+  split.tempLine = null;
+  split.drawing = false;
+  split.interaction = null;
+  split.interactionHit = null;
+
+  job.status = 'edited';
+  job.statusLabel = `手動切割框 ${job.splitRects.length}`;
+  renderJobsList();
+  renderActiveJobPreview();
+}
+
+function centerSelectedSplitRect() {
+  const job = getActiveJob();
+  if (!job || !Array.isArray(job.splitRects) || !job.splitRects.length) {
+    showToast('目前沒有可置中的切割框', 'warning');
+    return;
+  }
+
+  const split = moduleState.remove.split;
+  const idx = split.selectedRectIndex >= 0 && split.selectedRectIndex < job.splitRects.length
+    ? split.selectedRectIndex
+    : job.splitRects.length - 1;
+  const target = job.splitRects[idx];
+  if (!target) return;
+
+  target.x = clamp(Math.round((job.width - target.w) / 2), 0, Math.max(0, job.width - target.w));
+  target.y = clamp(Math.round((job.height - target.h) / 2), 0, Math.max(0, job.height - target.h));
+  job.splitRects[idx] = snapRectToIntBounds(target, job.width, job.height, split.snapToPixel);
+  split.selectedRectIndex = idx;
+  split.selectedLineType = null;
+  split.selectedLineIndex = -1;
+
+  clearSplitOutputs(job);
+  job.splitRectSource = 'manual';
+  job.status = 'edited';
+  job.statusLabel = `手動切割框 ${job.splitRects.length}`;
+  renderJobsList();
+  renderActiveJobPreview();
+}
+
 function setManualTool(tool) {
   moduleState.remove.manual.tool = tool === 'keep' ? 'keep' : 'erase';
   const eraseBtn = document.getElementById('bg-tool-erase');
   const keepBtn = document.getElementById('bg-tool-keep');
-  eraseBtn.classList.toggle('active', moduleState.remove.manual.tool === 'erase');
-  keepBtn.classList.toggle('active', moduleState.remove.manual.tool === 'keep');
+  if (eraseBtn) eraseBtn.classList.toggle('active', moduleState.remove.manual.tool === 'erase');
+  if (keepBtn) keepBtn.classList.toggle('active', moduleState.remove.manual.tool === 'keep');
+}
+
+function setRemoveMode(nextMode) {
+  const mode = REMOVE_MODES.has(nextMode) ? nextMode : 'auto';
+  moduleState.remove.mode = mode;
+
+  const modeSelect = document.getElementById('bg-mode-select');
+  if (modeSelect && modeSelect.value !== mode) {
+    modeSelect.value = mode;
+  }
+
+  updateModePanels();
+  renderActiveJobPreview();
+  if (mode === 'auto') {
+    scheduleAutoPreviewForActiveJob(true);
+  } else if (mode === 'split-smart') {
+    scheduleSmartSplitPreviewForActiveJob(true);
+  }
+}
+
+function updateModeConditionalVisibility(mode) {
+  const drawMode = moduleState.remove.split.drawMode;
+  const scopedNodes = document.querySelectorAll('[data-visible-modes], [data-visible-draw-modes]');
+  scopedNodes.forEach((node) => {
+    const modeTokens = String(node.getAttribute('data-visible-modes') || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const drawTokens = String(node.getAttribute('data-visible-draw-modes') || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    let visible = true;
+    if (modeTokens.length) {
+      visible = modeTokens.includes(mode);
+    }
+    if (visible && drawTokens.length) {
+      visible = mode === 'split-manual' && drawTokens.includes(drawMode);
+    }
+    node.classList.toggle('mode-hidden', !visible);
+  });
 }
 
 function updateModePanels() {
   const mode = moduleState.remove.mode;
+  const autoWrap = document.getElementById('bg-auto-controls');
   const manualWrap = document.getElementById('bg-manual-controls');
   const aiWrap = document.getElementById('bg-ai-controls');
   const splitWrap = document.getElementById('bg-split-controls');
+  const modePills = document.querySelectorAll('.bg-mode-pill');
   const overlay = document.getElementById('bg-overlay-canvas');
   const processCurrentBtn = document.getElementById('bg-process-current');
   const processAllBtn = document.getElementById('bg-process-all');
@@ -2406,20 +2832,53 @@ function updateModePanels() {
 
   const isSplitMode = mode.startsWith('split');
   const isAiMode = mode === 'ai' || mode === 'split-ai';
+  const isLineSplitMode = mode === 'split-manual' && moduleState.remove.split.drawMode === 'line';
+  const isObjectSplitMode = mode === 'split-manual' && moduleState.remove.split.drawMode === 'object';
 
   if (mode !== 'split-manual') {
     moduleState.remove.split.drawing = false;
     moduleState.remove.split.startPoint = null;
     moduleState.remove.split.tempRect = null;
+    moduleState.remove.split.tempLine = null;
+    moduleState.remove.split.objectPicking = false;
+    moduleState.remove.split.interaction = null;
+    moduleState.remove.split.interactionHit = null;
+    moduleState.remove.split.selectedRectIndex = -1;
+    moduleState.remove.split.selectedLineIndex = -1;
+    moduleState.remove.split.selectedLineType = null;
   }
 
+  modePills.forEach((pill) => {
+    pill.classList.toggle('active', pill.dataset.mode === mode);
+  });
+
+  const modeSelect = document.getElementById('bg-mode-select');
+  if (modeSelect && modeSelect.value !== mode) {
+    modeSelect.value = mode;
+  }
+
+  updateModeConditionalVisibility(mode);
+
+  if (autoWrap) autoWrap.style.display = mode === 'auto' ? 'block' : 'none';
   if (manualWrap) manualWrap.style.display = mode === 'manual' ? 'block' : 'none';
   if (aiWrap) aiWrap.style.display = isAiMode ? 'block' : 'none';
   if (splitWrap) splitWrap.style.display = isSplitMode ? 'block' : 'none';
 
   if (overlay) {
     overlay.style.pointerEvents = (mode === 'manual' || mode === 'split-manual') ? 'auto' : 'none';
-    overlay.style.cursor = (mode === 'manual' || mode === 'split-manual') ? 'crosshair' : 'default';
+    overlay.style.touchAction = (mode === 'manual' || mode === 'split-manual') ? 'none' : 'auto';
+    if (mode === 'split-manual' && isObjectSplitMode) {
+      overlay.style.cursor = 'pointer';
+    } else if (mode === 'split-manual' && isLineSplitMode) {
+      overlay.style.cursor = 'move';
+    } else {
+      overlay.style.cursor = (mode === 'manual' || mode === 'split-manual') ? 'crosshair' : 'default';
+    }
+  }
+
+  const splitClearBtn = document.getElementById('bg-split-clear-rects');
+  if (splitClearBtn) {
+    splitClearBtn.textContent = isLineSplitMode ? '清空目前切割線' : isObjectSplitMode ? '清空已點擊框選' : '清空目前切割框';
   }
 
   if (processCurrentBtn) {
@@ -2442,7 +2901,9 @@ function updateModePanels() {
   }
 
   if (resetBtn) {
-    resetBtn.textContent = isSplitMode ? '清空目前切割框' : '重置目前蒙版';
+    resetBtn.textContent = isSplitMode
+      ? (isLineSplitMode ? '清空目前切割線' : isObjectSplitMode ? '清空已點擊框選' : '清空目前切割框')
+      : '重置目前蒙版';
   }
   if (dlCurrentBtn) {
     dlCurrentBtn.textContent = isSplitMode ? '下載目前切割（ZIP）' : '下載目前 PNG';
@@ -2465,48 +2926,99 @@ function updateModePanels() {
       ? '支援 results[].boxes / polygons / bbox（座標需對應原圖）'
       : '支援 results[].maskDataUrl / alphaMask / polygons / cutoutDataUrl';
   }
+
+  const splitNote = document.getElementById('bg-split-mode-note');
+  if (splitNote) {
+    if (mode === 'split-smart') {
+      splitNote.textContent = '智慧切割：預設先嘗試自動分離全部物件，失敗才退回網格切；輸出預設每張正方形置中。';
+    } else if (isObjectSplitMode) {
+      splitNote.textContent = '點擊物件模式：可逐個點選，或按「自動分離全部物件」一次拆完；輸出預設每張正方形置中。';
+    } else if (isLineSplitMode) {
+      splitNote.textContent = '手動線條切割：拖曳可新增切割線，接近線條可直接拖曳調整位置。';
+    } else if (mode === 'split-manual') {
+      splitNote.textContent = '手動框選切割：直接拖曳框、拖角點調整大小，可用置中框與中心吸附提高對齊精度。';
+    } else {
+      splitNote.textContent = '手動切割：可用「拖曳框選」或「拖曳線條」來產生切割區。智慧切割：調整參數時即時預覽。';
+    }
+  }
 }
 
-async function addRemoveFiles(files) {
+async function addRemoveFiles(files, options = {}) {
+  return addRemoveFilesWithOptions(files, {
+    silent: false,
+    ...(options || {})
+  });
+}
+
+async function addRemoveFilesWithOptions(files, options = {}) {
+  const { silent = false } = options;
   const imageFiles = files.filter((file) => isLikelyImageFile(file));
   if (!imageFiles.length) {
-    showToast('請選擇圖片檔案', 'warning');
+    if (!silent) showToast('請選擇圖片檔案', 'warning');
     return;
   }
 
+  const existingKeys = new Set(
+    moduleState.remove.jobs.map((job) => `${job.fileName}::${job.sourceSize}`)
+  );
+
+  const failed = [];
+  let addedCount = 0;
   for (const file of imageFiles) {
+    const key = `${file.name}::${file.size}`;
+    if (existingKeys.has(key)) {
+      continue;
+    }
+
     try {
       const job = await buildRemoveJob(file);
       moduleState.remove.jobs.push(job);
+      existingKeys.add(key);
       if (!moduleState.remove.activeJobId) {
         moduleState.remove.activeJobId = job.id;
       }
+      addedCount++;
     } catch (error) {
       console.error('載入圖片失敗:', error);
-      showToast(`圖片載入失敗: ${file.name}`, 'error');
+      failed.push(`${file.name}${error?.message ? `（${error.message}）` : ''}`);
     }
   }
 
   renderJobsList();
   renderActiveJobPreview();
-  showToast(`已加入 ${imageFiles.length} 張圖片`, 'success');
+  if (moduleState.remove.mode === 'auto') {
+    scheduleAutoPreviewForActiveJob(true);
+  } else if (moduleState.remove.mode === 'split-smart') {
+    scheduleSmartSplitPreviewForActiveJob(true);
+  }
+
+  if (silent) return;
+
+  if (failed.length) {
+    showToast(`已加入 ${addedCount} 張，失敗 ${failed.length} 張`, 'warning');
+    return;
+  }
+  if (addedCount) {
+    showToast(`已加入 ${addedCount} 張圖片`, 'success');
+  } else if (!failed.length) {
+    showToast('全部圖片已存在於清單', 'warning');
+  }
 }
 
 async function buildRemoveJob(file) {
   const normalized = await normalizeImageFileForBrowser(file);
   const workFile = normalized.file;
-  const dataUrl = await fileToDataUrl(workFile);
-  const image = await loadImageFromDataUrl(dataUrl);
+  const { image, dataUrl, width, height } = await loadImageForJob(workFile);
+  const size = width * height;
   const id = `bg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const size = image.width * image.height;
 
   return {
     id,
     fileName: file.name,
     mimeType: workFile.type || file.type || 'image/png',
     sourceSize: file.size,
-    width: image.width,
-    height: image.height,
+    width,
+    height,
     imageDataUrl: dataUrl,
     image,
     mask: new Uint8ClampedArray(size).fill(255),
@@ -2518,8 +3030,81 @@ async function buildRemoveJob(file) {
     resultUrl: null,
     previewUrl: null,
     splitRects: [],
-    splitOutputs: []
+    splitLines: { vertical: [], horizontal: [] },
+    splitOutputs: [],
+    splitRectSource: 'none'
   };
+}
+
+async function loadImageForJob(file) {
+  try {
+    const decoded = await decodeImageFile(file);
+    const width = decoded.width;
+    const height = decoded.height;
+    const source = decoded.source;
+
+    if (source instanceof HTMLImageElement && source.src) {
+      return {
+        image: source,
+        width,
+        height,
+        dataUrl: source.src
+      };
+    }
+
+    const sourceDataUrl = await rasterizeImageSourceToDataUrl(source, width, height);
+    const image = await loadImageFromDataUrl(sourceDataUrl);
+    if (typeof source.close === 'function') {
+      source.close();
+    }
+    return {
+      image,
+      width,
+      height,
+      dataUrl: sourceDataUrl,
+    };
+  } catch (error) {
+    console.warn('decodeImageFile 失敗，嘗試 fallback', error);
+    try {
+      const fallbackDataUrl = await fileToDataUrl(file);
+      const image = await loadImageFromDataUrl(fallbackDataUrl);
+      return {
+        image,
+        width: image.width,
+        height: image.height,
+        dataUrl: fallbackDataUrl
+      };
+    } catch (dataUrlError) {
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const objectImage = await loadImageFromDataUrl(objectUrl);
+        const width = objectImage.naturalWidth || objectImage.width || 1;
+        const height = objectImage.naturalHeight || objectImage.height || 1;
+        const sourceDataUrl = await rasterizeImageSourceToDataUrl(objectImage, width, height);
+        const image = await loadImageFromDataUrl(sourceDataUrl);
+        return {
+          image,
+          width,
+          height,
+          dataUrl: sourceDataUrl
+        };
+      } catch (objectError) {
+        throw new Error(`圖片解碼失敗（${(objectError?.message || dataUrlError?.message || error?.message || 'unknown')}）`);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+  }
+}
+
+async function rasterizeImageSourceToDataUrl(source, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('rasterize 失敗');
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas.toDataURL('image/png');
 }
 
 function fileToDataUrl(file) {
@@ -2553,6 +3138,11 @@ function setActiveJob(jobId) {
   moduleState.remove.activeJobId = jobId;
   renderJobsList();
   renderActiveJobPreview();
+  if (moduleState.remove.mode === 'auto') {
+    scheduleAutoPreviewForActiveJob(true);
+  } else if (moduleState.remove.mode === 'split-smart') {
+    scheduleSmartSplitPreviewForActiveJob(true);
+  }
 }
 
 function removeJobById(jobId) {
@@ -2560,6 +3150,9 @@ function removeJobById(jobId) {
   if (idx < 0) return;
 
   const [removed] = moduleState.remove.jobs.splice(idx, 1);
+  if (removed?.image?.close) {
+    removed.image.close();
+  }
   if (removed.resultUrl) revokeRemoveObjectUrl(removed.resultUrl);
   clearSplitOutputs(removed);
 
@@ -2573,6 +3166,9 @@ function removeJobById(jobId) {
 
 function clearAllRemoveJobs() {
   moduleState.remove.jobs.forEach((job) => {
+    if (job?.image?.close) {
+      job.image.close();
+    }
     if (job.resultUrl) revokeRemoveObjectUrl(job.resultUrl);
     clearSplitOutputs(job);
   });
@@ -2705,13 +3301,59 @@ function renderSplitResults(job) {
     return;
   }
 
-  grid.innerHTML = outputs.map((item, idx) => `
+  const named = collectSplitDownloadItems(outputs, getSplitCustomNameList()).items;
+  grid.innerHTML = named.map((item, idx) => `
     <div class="split-result-card">
       <img src="${item.url}" alt="切割 ${idx + 1}">
-      <div class="split-result-meta">#${idx + 1} ｜ ${item.width}×${item.height}</div>
+      <div class="split-result-meta">#${idx + 1} ｜ ${item.width}×${item.height}<br>${escapeHtml(item.name)}</div>
       <a class="btn btn-secondary" href="${item.url}" download="${item.name}" style="text-align:center;">下載</a>
     </div>
   `).join('');
+}
+
+function getSplitCustomNameList() {
+  const enabled = !!document.getElementById('bg-split-use-custom-names')?.checked;
+  if (!enabled) return [];
+  const raw = document.getElementById('bg-split-custom-names')?.value || '';
+  return raw
+    .split(/\r?\n/)
+    .map((line) => sanitizeCustomFileNameBase(line))
+    .filter(Boolean);
+}
+
+function sanitizeCustomFileNameBase(name) {
+  const text = String(name || '')
+    .trim()
+    .replace(/\.[^./\\]+$/, '')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\s+/g, ' ');
+  return text.replace(/^\.+/, '').trim();
+}
+
+function collectSplitDownloadItems(outputs, customNames = [], startIndex = 0, usedNames = null) {
+  const safeOutputs = Array.isArray(outputs) ? outputs : [];
+  const names = Array.isArray(customNames) ? customNames : [];
+  const used = usedNames || new Set();
+  const items = [];
+  let cursor = startIndex;
+
+  safeOutputs.forEach((output) => {
+    const customBase = names[cursor];
+    const ext = getFileExt(output.name) || 'png';
+    const desired = customBase ? `${customBase}.${ext}` : output.name;
+    const name = makeUniqueFileName(desired, used);
+    items.push({
+      ...output,
+      name
+    });
+    cursor++;
+  });
+
+  return {
+    items,
+    nextIndex: cursor,
+    usedNames: used
+  };
 }
 
 function clearCanvas(id) {
@@ -2767,6 +3409,7 @@ function drawMaskOverlay(job) {
   const mode = moduleState.remove.mode;
   ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
   overlayCanvas.style.pointerEvents = (mode === 'manual' || mode === 'split-manual') ? 'auto' : 'none';
+  if (!job) return;
 
   if (mode.startsWith('split')) {
     drawSplitOverlay(job, ctx, overlayCanvas.width, overlayCanvas.height);
@@ -2804,38 +3447,188 @@ function drawSplitOverlay(job, ctx, drawW, drawH) {
   const sx = drawW / job.width;
   const sy = drawH / job.height;
   const rects = Array.isArray(job.splitRects) ? job.splitRects : [];
+  const lines = job.splitLines || { vertical: [], horizontal: [] };
+  const splitState = moduleState.remove.split;
+  const selectedIndex = splitState.selectedRectIndex;
+  const selectedLine = splitState.selectedLineType && splitState.selectedLineIndex >= 0
+    ? { type: splitState.selectedLineType, index: splitState.selectedLineIndex }
+    : null;
+  const canvasRect = ctx.canvas.getBoundingClientRect();
+  const screenToCanvasX = canvasRect.width > 0 ? drawW / canvasRect.width : 1;
+  const screenToCanvasY = canvasRect.height > 0 ? drawH / canvasRect.height : 1;
+  const screenToCanvas = Math.max(1, (screenToCanvasX + screenToCanvasY) / 2);
+  const handleSize = Math.max(6, Math.min(18, Math.round(8 * screenToCanvas)));
+  const isLineMode = moduleState.remove.split.drawMode === 'line';
+  const tmpLine = splitState.tempLine;
 
   ctx.save();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(22, 163, 74, 0.95)';
-  ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
   ctx.font = '12px sans-serif';
 
-  rects.forEach((r, index) => {
-    const x = r.x * sx;
-    const y = r.y * sy;
-    const w = r.w * sx;
-    const h = r.h * sy;
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = 'rgba(22, 163, 74, 0.95)';
-    ctx.fillText(String(index + 1), x + 6, y + 16);
-    ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
-  });
-
-  const tmp = moduleState.remove.split.tempRect;
-  if (tmp) {
-    const x = tmp.x * sx;
-    const y = tmp.y * sy;
-    const w = tmp.w * sx;
-    const h = tmp.h * sy;
-    ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
-    ctx.fillStyle = 'rgba(249, 115, 22, 0.12)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x, y, w, h);
+  if (moduleState.remove.split.centerSnap) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(drawW / 2, 0);
+    ctx.lineTo(drawW / 2, drawH);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, drawH / 2);
+    ctx.lineTo(drawW, drawH / 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
+  if (!isLineMode) {
+    rects.forEach((r, index) => {
+      const x = r.x * sx;
+      const y = r.y * sy;
+      const w = r.w * sx;
+      const h = r.h * sy;
+      const isActive = index === selectedIndex;
+      ctx.strokeStyle = isActive ? 'rgba(16, 185, 129, 0.98)' : 'rgba(22, 163, 74, 0.95)';
+      ctx.fillStyle = isActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(22, 163, 74, 0.14)';
+
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = isActive ? 'rgba(16, 185, 129, 0.95)' : 'rgba(22, 163, 74, 0.95)';
+      ctx.fillText(String(index + 1), x + 6, y + 6);
+      if (isActive) {
+        drawSplitRectHandles(ctx, x, y, w, h, handleSize);
+      }
+    });
+  } else {
+    const xList = (lines.vertical || [])
+      .map((x) => clamp(Math.round(x), 0, job.width))
+      .filter((x) => x > 0 && x < job.width)
+      .sort((a, b) => a - b);
+    const yList = (lines.horizontal || [])
+      .map((y) => clamp(Math.round(y), 0, job.height))
+      .filter((y) => y > 0 && y < job.height)
+      .sort((a, b) => a - b);
+
+    xList.forEach((xPos, index) => {
+      const x = xPos * sx;
+      const isActive = selectedLine?.type === 'vertical' && index === selectedLine.index;
+      ctx.strokeStyle = isActive ? 'rgba(16, 185, 129, 0.98)' : 'rgba(59, 130, 246, 0.95)';
+      ctx.fillStyle = isActive ? 'rgba(16, 185, 129, 0.95)' : 'rgba(59, 130, 246, 0.95)';
+      ctx.setLineDash([8, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, drawH);
+      ctx.stroke();
+      ctx.fillText(`V${index + 1}`, x + 4, 6);
+      if (isActive) {
+        drawSplitLineHandle(ctx, x, 0, 'vertical', handleSize);
+        drawSplitLineHandle(ctx, x, drawH, 'vertical', handleSize);
+      }
+    });
+
+    yList.forEach((yPos, index) => {
+      const y = yPos * sy;
+      const isActive = selectedLine?.type === 'horizontal' && index === selectedLine.index;
+      ctx.strokeStyle = isActive ? 'rgba(16, 185, 129, 0.98)' : 'rgba(59, 130, 246, 0.95)';
+      ctx.fillStyle = isActive ? 'rgba(16, 185, 129, 0.95)' : 'rgba(59, 130, 246, 0.95)';
+      ctx.setLineDash([8, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(drawW, y);
+      ctx.stroke();
+      ctx.fillText(`H${index + 1}`, 6, y + 4);
+      if (isActive) {
+        drawSplitLineHandle(ctx, 0, y, 'horizontal', handleSize);
+        drawSplitLineHandle(ctx, drawW, y, 'horizontal', handleSize);
+      }
+    });
+    ctx.setLineDash([]);
+  }
+
+  if (tmpLine) {
+    const isVertical = tmpLine.type === 'vertical';
+    const lineX = isVertical ? clamp(Math.round(tmpLine.x), 0, job.width) * sx : 0;
+    const lineY = !isVertical ? clamp(Math.round(tmpLine.y), 0, job.height) * sy : 0;
+    const isActive = true;
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
+    ctx.fillStyle = 'rgba(249, 115, 22, 0.95)';
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    if (isVertical) {
+      ctx.moveTo(lineX, 0);
+      ctx.lineTo(lineX, drawH);
+      ctx.stroke();
+      ctx.fillText('預覽', lineX + 4, 6);
+      drawSplitLineHandle(ctx, lineX, 0, 'vertical', handleSize);
+    } else {
+      ctx.moveTo(0, lineY);
+      ctx.lineTo(drawW, lineY);
+      ctx.stroke();
+      ctx.fillText('預覽', 6, lineY + 4);
+      drawSplitLineHandle(ctx, 0, lineY, 'horizontal', handleSize);
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawSplitLineHandle(ctx, x, y, axis, size) {
+  const half = size / 2;
+  const px = Math.round(x);
+  const py = Math.round(y);
+  const yTop = 0;
+  const yBottom = Math.max(0, Math.round(ctx.canvas.height - size));
+  const xLeft = 0;
+  const xRight = Math.max(0, Math.round(ctx.canvas.width - size));
+
+  if (axis === 'vertical') {
+    const hx = Math.round(px - half);
+    ctx.fillRect(hx, yTop, size, size);
+    ctx.fillRect(hx, yBottom, size, size);
+    ctx.strokeRect(hx, yTop, size, size);
+    ctx.strokeRect(hx, yBottom, size, size);
+  } else {
+    const hy = Math.round(py - half);
+    ctx.fillRect(xLeft, hy, size, size);
+    ctx.fillRect(xRight, hy, size, size);
+    ctx.strokeRect(xLeft, hy, size, size);
+    ctx.strokeRect(xRight, hy, size, size);
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  if (axis === 'vertical') {
+    ctx.strokeRect(Math.round(px - half), yTop, size, size);
+    ctx.strokeRect(Math.round(px - half), yBottom, size, size);
+  } else {
+    ctx.strokeRect(xLeft, Math.round(py - half), size, size);
+    ctx.strokeRect(xRight, Math.round(py - half), size, size);
+  }
+}
+
+function drawSplitRectHandles(ctx, x, y, w, h, size) {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const points = [
+    [x, y],
+    [x + w, y],
+    [x, y + h],
+    [x + w, y + h],
+    [cx, y],
+    [cx, y + h],
+    [x, cy],
+    [x + w, cy]
+  ];
+
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = 'rgba(34, 197, 94, 0.95)';
+  ctx.lineWidth = 1.5;
+  points.forEach(([px, py]) => {
+    ctx.fillRect(px - size / 2, py - size / 2, size, size);
+    ctx.strokeRect(px - size / 2, py - size / 2, size, size);
+  });
   ctx.restore();
 }
 
@@ -2859,10 +3652,74 @@ function setupManualCanvasDrawing() {
 
     if (mode === 'split-manual') {
       const p = getSourcePointFromEvent(e, job);
-      moduleState.remove.split.drawing = true;
-      moduleState.remove.split.startPoint = p;
-      moduleState.remove.split.tempRect = { x: p.x, y: p.y, w: 1, h: 1 };
-      overlay.setPointerCapture(e.pointerId);
+      const splitState = moduleState.remove.split;
+      const inLineMode = splitState.drawMode === 'line';
+      const inObjectMode = splitState.drawMode === 'object';
+
+      if (!inLineMode) {
+        const rawHit = getSplitRectHitInfo(job, p);
+        const canMoveSelectedRectInObjectMode = inObjectMode
+          && rawHit?.type === 'move'
+          && rawHit.rectIndex === splitState.selectedRectIndex;
+        const hit = (inObjectMode && rawHit?.type === 'move' && !canMoveSelectedRectInObjectMode)
+          ? null
+          : rawHit;
+        if (hit) {
+          splitState.interaction = {
+            type: hit.type,
+            rectIndex: hit.rectIndex,
+            startPoint: p,
+            startRect: { ...(job.splitRects[hit.rectIndex] || {}) }
+          };
+          splitState.interactionHit = hit;
+          splitState.selectedRectIndex = hit.rectIndex;
+          splitState.selectedLineType = null;
+          splitState.selectedLineIndex = -1;
+          overlay.setPointerCapture(e.pointerId);
+        } else if (inObjectMode) {
+          splitState.interaction = null;
+          splitState.interactionHit = null;
+          splitState.selectedRectIndex = -1;
+          splitState.selectedLineType = null;
+          splitState.selectedLineIndex = -1;
+          detectSplitObjectAtPoint(job, p);
+          return;
+        } else {
+          splitState.interaction = null;
+          splitState.interactionHit = null;
+          splitState.drawing = true;
+          splitState.startPoint = p;
+          splitState.tempRect = { x: p.x, y: p.y, w: 0, h: 0 };
+          splitState.selectedRectIndex = -1;
+          splitState.selectedLineType = null;
+          splitState.selectedLineIndex = -1;
+          overlay.setPointerCapture(e.pointerId);
+        }
+      } else {
+        const hit = getSplitLineHitInfo(job, p);
+        if (hit) {
+          splitState.interaction = {
+            type: 'line-move',
+            lineType: hit.lineType,
+            lineIndex: hit.lineIndex,
+            startPoint: p
+          };
+          splitState.interactionHit = hit;
+          splitState.selectedLineType = hit.lineType;
+          splitState.selectedLineIndex = hit.lineIndex;
+          splitState.selectedRectIndex = -1;
+        } else {
+          splitState.interaction = null;
+          splitState.interactionHit = null;
+          splitState.drawing = true;
+          splitState.startPoint = p;
+          splitState.tempLine = { x: p.x, y: p.y, type: null };
+          splitState.selectedLineType = null;
+          splitState.selectedLineIndex = -1;
+          overlay.setPointerCapture(e.pointerId);
+        }
+        overlay.setPointerCapture(e.pointerId);
+      }
       drawMaskOverlay(job);
     }
   });
@@ -2882,14 +3739,52 @@ function setupManualCanvasDrawing() {
     }
 
     if (mode === 'split-manual') {
-      if (!moduleState.remove.split.drawing) return;
       const point = getSourcePointFromEvent(e, job);
-      moduleState.remove.split.tempRect = rectFromTwoPoints(moduleState.remove.split.startPoint, point);
+      const splitState = moduleState.remove.split;
+      const inLineMode = splitState.drawMode === 'line';
+      const inObjectMode = splitState.drawMode === 'object';
+      const splitLines = normalizeSplitLines(job.splitLines, job.width, job.height);
+      job.splitLines = splitLines;
+
+      if (!inLineMode) {
+        if (!inObjectMode && splitState.drawing && splitState.startPoint) {
+          splitState.tempRect = rectFromTwoPoints(splitState.startPoint, point);
+        } else if (splitState.interaction) {
+          updateSplitInteraction(splitState, point, job.width, job.height, job.splitRects);
+          renderJobsList();
+        } else {
+          const hit = getSplitRectHitInfo(job, point);
+          splitState.interactionHit = hit;
+          applySplitCursor(overlay, hit);
+        }
+      } else {
+        if (splitState.drawing && splitState.startPoint) {
+          const dx = point.x - splitState.startPoint.x;
+          const dy = point.y - splitState.startPoint.y;
+          const lineType = resolveLineModeFromDelta(dx, dy, splitState.tempLine?.type || 'vertical');
+          splitState.tempLine = {
+            type: lineType,
+            x: lineType === 'vertical' ? clamp(Math.round(point.x), 0, job.width) : clamp(Math.round(splitState.startPoint.x), 0, job.width),
+            y: lineType === 'horizontal' ? clamp(Math.round(point.y), 0, job.height) : clamp(Math.round(splitState.startPoint.y), 0, job.height)
+          };
+        } else if (splitState.interaction) {
+          updateSplitLineInteraction(splitState, point, splitLines, job);
+          renderJobsList();
+        } else {
+          const hit = getSplitLineHitInfo(job, point);
+          splitState.interactionHit = hit;
+          applySplitCursor(overlay, hit);
+        }
+      }
       drawMaskOverlay(job);
+      return;
     }
   });
 
-  const endDrawing = () => {
+  const endDrawing = (event) => {
+    if (event && typeof event.pointerId === 'number' && overlay.hasPointerCapture(event.pointerId)) {
+      overlay.releasePointerCapture(event.pointerId);
+    }
     const job = getActiveJob();
     if (!job) return;
     const mode = moduleState.remove.mode;
@@ -2903,18 +3798,59 @@ function setupManualCanvasDrawing() {
 
     if (mode === 'split-manual' && moduleState.remove.split.drawing) {
       moduleState.remove.split.drawing = false;
-      const rect = moduleState.remove.split.tempRect;
-      moduleState.remove.split.tempRect = null;
-      moduleState.remove.split.startPoint = null;
-      if (rect && rect.w >= 8 && rect.h >= 8) {
-        if (!Array.isArray(job.splitRects)) job.splitRects = [];
-        job.splitRects.push(clampSplitRect(rect, job.width, job.height));
-        job.status = 'edited';
-        job.statusLabel = `手動切割框 ${job.splitRects.length}`;
+      const splitState = moduleState.remove.split;
+      const inLineMode = splitState.drawMode === 'line';
+      const inObjectMode = splitState.drawMode === 'object';
+      if (!inLineMode) {
+        const rect = splitState.tempRect;
+        if (!inObjectMode && rect && rect.w >= 4 && rect.h >= 4) {
+          if (!Array.isArray(job.splitRects)) job.splitRects = [];
+          const snappedRect = snapRectToIntBounds(rect, job.width, job.height, splitState.snapToPixel);
+          job.splitRects.push(snapRectCenterIfNeeded(snappedRect, job.width, job.height, splitState.centerSnap));
+          job.splitRectSource = 'manual';
+          splitState.selectedRectIndex = job.splitRects.length - 1;
+          splitState.selectedLineType = null;
+          splitState.selectedLineIndex = -1;
+          job.status = 'edited';
+          job.statusLabel = `手動切割框 ${job.splitRects.length}`;
+        }
+      } else {
+        const rawLine = splitState.tempLine || {};
+        const hasLineMovement = splitState.startPoint && (
+          Math.abs((rawLine.x || 0) - splitState.startPoint.x) >= 2 ||
+          Math.abs((rawLine.y || 0) - splitState.startPoint.y) >= 2
+        );
+        if (hasLineMovement) {
+          const lineType = rawLine.type || resolveLineModeFromDelta(
+            rawLine.x - splitState.startPoint.x,
+            rawLine.y - splitState.startPoint.y,
+            splitState.selectedLineType || 'vertical'
+          );
+          if (lineType === 'vertical') {
+            addSplitLine(job, 'vertical', rawLine.x, job.width);
+          } else {
+            addSplitLine(job, 'horizontal', rawLine.y, job.height);
+          }
+        }
       }
+      splitState.tempRect = null;
+      splitState.tempLine = null;
+      splitState.startPoint = null;
+      moduleState.remove.split.interactionHit = null;
+      moduleState.remove.split.interaction = null;
       drawMaskOverlay(job);
       renderJobsList();
       renderActiveJobPreview();
+      return;
+    }
+
+    if (mode === 'split-manual' && moduleState.remove.split.interaction) {
+      moduleState.remove.split.interaction = null;
+      drawMaskOverlay(job);
+      moduleState.remove.split.interactionHit = null;
+      renderJobsList();
+      renderActiveJobPreview();
+      return;
     }
   };
   overlay.addEventListener('pointerup', endDrawing);
@@ -2922,25 +3858,886 @@ function setupManualCanvasDrawing() {
   overlay.addEventListener('pointerleave', () => {
     if (moduleState.remove.manual.drawing) {
       scheduleManualPreview();
+      endDrawing();
+      return;
+    }
+    if (moduleState.remove.split.drawing || moduleState.remove.split.interaction) {
+      endDrawing();
     }
   });
 }
 
-function getSourcePointFromEvent(event, job) {
+function applySplitCursor(overlay, hitInfo) {
+  if (!overlay) return;
+  if (!hitInfo) {
+    if (moduleState.remove.mode === 'split-manual' && moduleState.remove.split.drawMode === 'object') {
+      overlay.style.cursor = 'pointer';
+    } else {
+      overlay.style.cursor = 'crosshair';
+    }
+    return;
+  }
+
+  const cursorMap = {
+    move: 'move',
+    line: 'move',
+    vertical: 'ew-resize',
+    horizontal: 'ns-resize',
+    'line-move': 'move',
+    n: 'ns-resize',
+    s: 'ns-resize',
+    e: 'ew-resize',
+    w: 'ew-resize',
+    nw: 'nw-resize',
+    ne: 'ne-resize',
+    sw: 'sw-resize',
+    se: 'se-resize'
+  };
+  overlay.style.cursor = cursorMap[hitInfo.type] || 'crosshair';
+}
+
+function getOverlaySourceScale(job) {
   const overlay = document.getElementById('bg-overlay-canvas');
+  if (!overlay || !job) return null;
   const rect = overlay.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+  return {
+    rect,
+    scaleX: job.width / rect.width,
+    scaleY: job.height / rect.height
+  };
+}
+
+function getHandleToleranceInSourcePixels(screenPx = 10) {
+  const activeJob = getActiveJob();
+  const overlayScale = getOverlaySourceScale(activeJob);
+  if (overlayScale) {
+    const scale = (overlayScale.scaleX + overlayScale.scaleY) / 2;
+    return Math.max(2, Math.round(screenPx * scale));
+  }
 
   const display = moduleState.remove.manual.display;
-  if (!display) {
+  if (!display) return Math.max(2, Math.round(screenPx));
+  const scale = (display.scaleX + display.scaleY) / 2;
+  return Math.max(2, Math.round(screenPx * scale));
+}
+
+function getSplitRectHitInfo(job, point) {
+  const rects = Array.isArray(job.splitRects) ? job.splitRects : [];
+  if (!rects.length) return null;
+
+  const handle = getHandleToleranceInSourcePixels(10);
+
+  for (let i = rects.length - 1; i >= 0; i--) {
+    const r = rects[i];
+    const x0 = r.x;
+    const y0 = r.y;
+    const x1 = r.x + r.w;
+    const y1 = r.y + r.h;
+
+    const overLeft = Math.abs(point.x - x0) <= handle;
+    const overRight = Math.abs(point.x - x1) <= handle;
+    const overTop = Math.abs(point.y - y0) <= handle;
+    const overBottom = Math.abs(point.y - y1) <= handle;
+    const insideX = point.x > x0 + handle && point.x < x1 - handle;
+    const insideY = point.y > y0 + handle && point.y < y1 - handle;
+
+    if (overLeft && overTop) return { rectIndex: i, type: 'nw' };
+    if (overRight && overTop) return { rectIndex: i, type: 'ne' };
+    if (overLeft && overBottom) return { rectIndex: i, type: 'sw' };
+    if (overRight && overBottom) return { rectIndex: i, type: 'se' };
+    if (overTop && insideX) return { rectIndex: i, type: 'n' };
+    if (overBottom && insideX) return { rectIndex: i, type: 's' };
+    if (overLeft && insideY) return { rectIndex: i, type: 'w' };
+    if (overRight && insideY) return { rectIndex: i, type: 'e' };
+    if (point.x > x0 && point.x < x1 && point.y > y0 && point.y < y1) {
+      return { rectIndex: i, type: 'move' };
+    }
+  }
+
+  return null;
+}
+
+function getSplitLineHitInfo(job, point) {
+  const lines = normalizeSplitLines(job.splitLines, job.width, job.height);
+  if (!lines.vertical.length && !lines.horizontal.length) return null;
+  const tol = getHandleToleranceInSourcePixels(14);
+
+  for (let i = 0; i < lines.vertical.length; i++) {
+    const x = lines.vertical[i];
+    if (Math.abs(point.x - x) <= tol) {
+      return { lineType: 'vertical', lineIndex: i, type: 'vertical' };
+    }
+  }
+  for (let i = 0; i < lines.horizontal.length; i++) {
+    const y = lines.horizontal[i];
+    if (Math.abs(point.y - y) <= tol) {
+      return { lineType: 'horizontal', lineIndex: i, type: 'horizontal' };
+    }
+  }
+  return null;
+}
+
+function snapRectCenterIfNeeded(rect, maxW, maxH, enabled) {
+  if (!enabled) return rect;
+  const tolerance = getHandleToleranceInSourcePixels(8);
+  const cx = rect.x + (rect.w / 2);
+  const cy = rect.y + (rect.h / 2);
+  const centerX = maxW / 2;
+  const centerY = maxH / 2;
+  const next = { ...rect };
+  if (Math.abs(cx - centerX) <= tolerance) {
+    next.x = Math.round(centerX - (next.w / 2));
+  }
+  if (Math.abs(cy - centerY) <= tolerance) {
+    next.y = Math.round(centerY - (next.h / 2));
+  }
+  return clampSplitRect(next, maxW, maxH);
+}
+
+function updateSplitInteraction(splitState, point, maxW, maxH, rects) {
+  if (!splitState.interaction || !splitState.interaction.startRect) return;
+  const { rectIndex, type, startPoint, startRect } = splitState.interaction;
+  const current = rects?.[rectIndex];
+  if (!current) return;
+
+  const dx = point.x - startPoint.x;
+  const dy = point.y - startPoint.y;
+  const next = {
+    x: startRect.x,
+    y: startRect.y,
+    w: startRect.w,
+    h: startRect.h
+  };
+
+  if (type === 'move') {
+    next.x = startRect.x + dx;
+    next.y = startRect.y + dy;
+  } else {
+    if (type.includes('w')) {
+      next.x = startRect.x + dx;
+      next.w = startRect.w - dx;
+    }
+    if (type.includes('e')) {
+      next.w = startRect.w + dx;
+    }
+    if (type.includes('n')) {
+      next.y = startRect.y + dy;
+      next.h = startRect.h - dy;
+    }
+    if (type.includes('s')) {
+      next.h = startRect.h + dy;
+    }
+  }
+
+  let snapped = snapRectToIntBounds(next, maxW, maxH, splitState.snapToPixel);
+  snapped = snapRectCenterIfNeeded(snapped, maxW, maxH, splitState.centerSnap);
+  rects[rectIndex] = snapped;
+  const job = getActiveJob();
+  if (job) {
+    job.splitRectSource = 'manual';
+    job.status = 'edited';
+    job.statusLabel = `手動切割框 ${rects.length}`;
+  }
+}
+
+function resolveLineModeFromDelta(dx, dy, fallback = 'vertical') {
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (ax <= 2 && ay <= 2) return fallback;
+  if (Math.abs(ax - ay) <= 2) return fallback;
+  return Math.abs(dx) >= Math.abs(dy) ? 'vertical' : 'horizontal';
+}
+
+function updateSplitLineInteraction(splitState, point, splitLines, job) {
+  if (!splitState.interaction || splitState.interaction.type !== 'line-move') return;
+  const { lineType, lineIndex, startPoint } = splitState.interaction;
+  const list = lineType === 'vertical'
+    ? splitLines.vertical
+    : splitLines.horizontal;
+
+  if (!Array.isArray(list) || lineIndex < 0 || lineIndex >= list.length) return;
+  if (!startPoint) return;
+
+  const max = lineType === 'vertical' ? job.width : job.height;
+  const delta = lineType === 'vertical'
+    ? point.x - startPoint.x
+    : point.y - startPoint.y;
+  const next = clamp(Math.round(list[lineIndex] + delta), 1, max - 1);
+  if (!Number.isFinite(next)) return;
+
+  const merged = list.slice();
+  merged[lineIndex] = next;
+  const nextList = normalizeSplitLines({
+    ...splitLines,
+    [lineType]: merged
+  }, job.width, job.height)[lineType];
+
+  splitLines[lineType] = nextList;
+  job.splitRectSource = 'manual';
+  splitState.selectedLineType = lineType;
+  const nextLineIndex = nextList.indexOf(next);
+  const stableLineIndex = nextLineIndex >= 0 ? nextLineIndex : Math.min(Math.max(0, lineIndex), Math.max(0, nextList.length - 1));
+  splitState.selectedLineIndex = stableLineIndex;
+  splitState.interaction = {
+    ...splitState.interaction,
+    lineIndex: stableLineIndex,
+    startPoint: point
+  };
+
+  job.status = 'edited';
+  job.statusLabel = `手動切割線 ${job.splitLines.vertical.length + job.splitLines.horizontal.length}`;
+}
+
+function normalizeSplitLines(splitLines, width, height) {
+  const inLines = splitLines || {};
+  const uniqueSorted = (values, max) => {
+    if (!Array.isArray(values)) return [];
+    const safeMax = Math.max(1, max - 1);
+    const result = values
+      .map((item) => Math.round(Number(item)))
+      .filter((item) => Number.isFinite(item) && item > 0 && item < max);
+    return Array.from(new Set(result)).sort((a, b) => a - b);
+  };
+
+  return {
+    vertical: uniqueSorted(inLines.vertical, width),
+    horizontal: uniqueSorted(inLines.horizontal, height)
+  };
+}
+
+function addSplitLine(job, lineType, rawValue, max) {
+  if (!job.splitLines) {
+    job.splitLines = { vertical: [], horizontal: [] };
+  }
+
+  const safeMax = Math.max(1, max || 1);
+  const value = clamp(Math.round(Number(rawValue) || 0), 1, safeMax - 1);
+  if (!Number.isFinite(value) || value <= 0 || value >= safeMax) return;
+
+  const key = lineType === 'vertical' ? 'vertical' : 'horizontal';
+  const current = normalizeSplitLines(job.splitLines, job.width, job.height);
+  const next = Array.from(new Set([...(current[key] || []), value])).sort((a, b) => a - b);
+  if (lineType === 'vertical') {
+    job.splitLines.vertical = next;
+  } else {
+    job.splitLines.horizontal = next;
+  }
+  job.splitLines = normalizeSplitLines(job.splitLines, job.width, job.height);
+  job.splitRectSource = 'manual';
+
+  const state = moduleState.remove.split;
+  state.selectedLineType = key;
+  state.selectedLineIndex = job.splitLines[key].indexOf(value);
+  state.selectedRectIndex = -1;
+
+  job.status = 'edited';
+  job.statusLabel = `手動切割線 ${job.splitLines.vertical.length + job.splitLines.horizontal.length}`;
+}
+
+function getSourcePointFromEvent(event, job) {
+  const overlay = document.getElementById('bg-overlay-canvas');
+  if (!overlay || !job) {
     return { x: 0, y: 0 };
   }
 
+  const rect = overlay.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) {
+    return { x: 0, y: 0 };
+  }
+
+  const localX = clamp(event.clientX - rect.left, 0, rect.width);
+  const localY = clamp(event.clientY - rect.top, 0, rect.height);
+  const scaleX = job.width / rect.width;
+  const scaleY = job.height / rect.height;
+
   return {
-    x: clamp(Math.round(x * display.scaleX), 0, job.width - 1),
-    y: clamp(Math.round(y * display.scaleY), 0, job.height - 1)
+    x: clamp(localX * scaleX, 0, job.width),
+    y: clamp(localY * scaleY, 0, job.height)
   };
+}
+
+async function detectSplitObjectAtPoint(job, point) {
+  const split = moduleState.remove.split;
+  if (!job || split.objectPicking) return;
+  split.objectPicking = true;
+
+  try {
+    const foreground = await buildSplitForegroundMap(job);
+    if (!foreground) {
+      showToast('無法建立物件偵測資料', 'error');
+      return;
+    }
+
+    const nearest = findNearestForegroundPixel(
+      foreground,
+      job.width,
+      job.height,
+      Math.round(point.x),
+      Math.round(point.y)
+    );
+    if (!nearest) {
+      showToast('點擊位置附近找不到可保留物件，請改點主體區域', 'warning');
+      return;
+    }
+
+    const bounds = computeConnectedComponentBounds(
+      foreground,
+      job.width,
+      job.height,
+      nearest.y * job.width + nearest.x
+    );
+    if (!bounds || bounds.count <= 0) {
+      showToast('找不到可切割區塊', 'warning');
+      return;
+    }
+
+    const padding = clamp(Number(split.objectPaddingPx) || 20, 0, 80);
+    let rect = {
+      x: bounds.minX,
+      y: bounds.minY,
+      w: Math.max(1, bounds.maxX - bounds.minX + 1),
+      h: Math.max(1, bounds.maxY - bounds.minY + 1)
+    };
+    rect = expandRectWithSeamPad(rect, job.width, job.height, padding);
+    rect = snapRectToIntBounds(rect, job.width, job.height, split.snapToPixel);
+    rect = snapRectCenterIfNeeded(rect, job.width, job.height, split.centerSnap);
+
+    if (!Array.isArray(job.splitRects)) job.splitRects = [];
+    job.splitRects.push(rect);
+    clearSplitOutputs(job);
+    job.splitRectSource = 'object-manual';
+
+    split.selectedRectIndex = job.splitRects.length - 1;
+    split.selectedLineType = null;
+    split.selectedLineIndex = -1;
+    split.interaction = null;
+    split.interactionHit = null;
+    split.tempRect = null;
+    split.tempLine = null;
+
+    job.status = 'edited';
+    job.statusLabel = `點擊框選 ${job.splitRects.length} 區`;
+    renderJobsList();
+    renderActiveJobPreview();
+  } catch (error) {
+    console.error('點擊物件框選失敗:', error);
+    showToast(`點擊框選失敗：${error.message || 'unknown'}`, 'error');
+  } finally {
+    split.objectPicking = false;
+  }
+}
+
+async function detectAllSplitObjectsForActiveJob(options = {}) {
+  const job = getActiveJob();
+  if (!job) {
+    showToast('請先選擇圖片', 'warning');
+    return 0;
+  }
+  return detectAllSplitObjectsInJob(job, options);
+}
+
+async function detectAllSplitObjectsInJob(job, options = {}) {
+  const { silent = false, render = true } = options;
+  const split = moduleState.remove.split;
+  if (!job || split.objectPicking) return 0;
+  split.objectPicking = true;
+
+  try {
+    const foreground = await buildSplitForegroundMap(job);
+    if (!foreground) {
+      if (!silent) showToast('無法建立物件偵測資料', 'error');
+      return 0;
+    }
+
+    const minAreaPercent = clamp(Number(split.objectMinAreaPercent) || 0.25, 0.05, 8);
+    const minPixels = Math.max(16, Math.round((job.width * job.height) * (minAreaPercent / 100)));
+    const boundsList = extractForegroundComponentBounds(foreground, job.width, job.height, minPixels);
+
+    if (!boundsList.length) {
+      if (!silent) showToast('找不到可分離的物件，請降低最小物件面積或透明閾值', 'warning');
+      return 0;
+    }
+
+    const padding = clamp(Number(split.objectPaddingPx) || 20, 0, 80);
+    const rects = boundsList
+      .map((bounds) => ({
+        x: bounds.minX,
+        y: bounds.minY,
+        w: Math.max(1, bounds.maxX - bounds.minX + 1),
+        h: Math.max(1, bounds.maxY - bounds.minY + 1),
+        cx: (bounds.minX + bounds.maxX) / 2,
+        cy: (bounds.minY + bounds.maxY) / 2
+      }))
+      .sort((a, b) => {
+        const dy = a.cy - b.cy;
+        if (Math.abs(dy) > Math.max(12, job.height * 0.015)) return dy;
+        return a.cx - b.cx;
+      })
+      .map((raw) => {
+        let rect = expandRectWithSeamPad(raw, job.width, job.height, padding);
+        rect = snapRectToIntBounds(rect, job.width, job.height, split.snapToPixel);
+        rect = snapRectCenterIfNeeded(rect, job.width, job.height, split.centerSnap);
+        return rect;
+      });
+
+    if (!rects.length) {
+      if (!silent) showToast('沒有可分離輸出的物件', 'warning');
+      return 0;
+    }
+
+    job.splitRects = rects;
+    job.splitLines = { vertical: [], horizontal: [] };
+    clearSplitOutputs(job);
+    job.splitRectSource = 'object-auto';
+
+    split.selectedRectIndex = rects.length ? 0 : -1;
+    split.selectedLineType = null;
+    split.selectedLineIndex = -1;
+    split.interaction = null;
+    split.interactionHit = null;
+    split.tempRect = null;
+    split.tempLine = null;
+
+    job.status = 'edited';
+    job.statusLabel = `物件分離 ${rects.length} 區`;
+    if (render) {
+      renderJobsList();
+      renderActiveJobPreview();
+    }
+    if (!silent) showToast(`已自動分離 ${rects.length} 個物件`, 'success');
+    return rects.length;
+  } catch (error) {
+    console.error('自動分離全部物件失敗:', error);
+    if (!silent) showToast(`自動分離失敗：${error.message || 'unknown'}`, 'error');
+    return 0;
+  } finally {
+    split.objectPicking = false;
+  }
+}
+
+function extractForegroundComponentBounds(map, width, height, minPixels = 1) {
+  const size = width * height;
+  if (!map || map.length !== size) return [];
+
+  const visited = new Uint8Array(size);
+  const queue = new Int32Array(size);
+  const minCount = Math.max(1, Math.round(minPixels || 1));
+  const out = [];
+
+  for (let start = 0; start < size; start++) {
+    if (!map[start] || visited[start]) continue;
+
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    visited[start] = 1;
+
+    let minX = width - 1;
+    let minY = height - 1;
+    let maxX = 0;
+    let maxY = 0;
+    let count = 0;
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const x = idx % width;
+      const y = Math.floor(idx / width);
+      count++;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+
+      if (x > 0) {
+        const n = idx - 1;
+        if (!visited[n] && map[n]) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (x + 1 < width) {
+        const n = idx + 1;
+        if (!visited[n] && map[n]) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (y > 0) {
+        const n = idx - width;
+        if (!visited[n] && map[n]) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (y + 1 < height) {
+        const n = idx + width;
+        if (!visited[n] && map[n]) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+    }
+
+    if (count >= minCount) {
+      out.push({ minX, minY, maxX, maxY, count });
+    }
+  }
+
+  return out;
+}
+
+async function buildSplitForegroundMap(job) {
+  const width = job.width;
+  const height = job.height;
+  const size = width * height;
+  const threshold = clamp(Number(moduleState.remove.split.objectAlphaThreshold) || 24, 1, 120);
+  const map = new Uint8Array(size);
+  let rgba = null;
+
+  if (job.mask && job.mask.length === size) {
+    let hasCutout = false;
+    for (let i = 0; i < size; i++) {
+      if (job.mask[i] < 250) {
+        hasCutout = true;
+        break;
+      }
+    }
+    if (hasCutout) {
+      for (let i = 0; i < size; i++) {
+        map[i] = job.mask[i] >= threshold ? 1 : 0;
+      }
+      return map;
+    }
+  }
+
+  rgba = await getSourceRgba(job);
+  let hasTransparentEdge = false;
+  for (let i = 0, p = 0; i < size; i++, p += 4) {
+    if (rgba[p + 3] < 250) {
+      hasTransparentEdge = true;
+      break;
+    }
+  }
+
+  if (hasTransparentEdge) {
+    for (let i = 0, p = 0; i < size; i++, p += 4) {
+      map[i] = rgba[p + 3] >= threshold ? 1 : 0;
+    }
+    return map;
+  }
+
+  const autoMask = computeAutoMask(rgba, width, height, moduleState.remove.auto);
+  for (let i = 0; i < size; i++) {
+    map[i] = autoMask[i] >= threshold ? 1 : 0;
+  }
+
+  const primaryStats = analyzeForegroundMap(map, width, height);
+  if (!shouldFallbackToBorderPalette(primaryStats)) {
+    return map;
+  }
+
+  const fallbackMap = buildForegroundMapFromBorderPalette(rgba, width, height, threshold);
+  if (!fallbackMap) {
+    return map;
+  }
+  const fallbackStats = analyzeForegroundMap(fallbackMap, width, height);
+  return isForegroundFallbackBetter(primaryStats, fallbackStats) ? fallbackMap : map;
+}
+
+function analyzeForegroundMap(map, width, height) {
+  const size = width * height;
+  if (!map || map.length !== size) {
+    return null;
+  }
+
+  let foregroundPixels = 0;
+  for (let i = 0; i < size; i++) {
+    foregroundPixels += map[i] ? 1 : 0;
+  }
+
+  const coverage = foregroundPixels / Math.max(1, size);
+  const minPixels = Math.max(24, Math.round(size * 0.00018));
+  const components = extractForegroundComponentBounds(map, width, height, minPixels);
+  const componentCount = components.length;
+  let largestComponent = 0;
+  components.forEach((item) => {
+    largestComponent = Math.max(largestComponent, item.count || 0);
+  });
+  const largestImageRatio = largestComponent / Math.max(1, size);
+
+  return {
+    coverage,
+    componentCount,
+    largestImageRatio
+  };
+}
+
+function shouldFallbackToBorderPalette(stats) {
+  if (!stats) return true;
+  if (stats.coverage <= 0.0004 || stats.coverage >= 0.9) return true;
+  if (stats.componentCount === 0) return true;
+  if (stats.componentCount <= 1 && stats.coverage >= 0.42) return true;
+  if (stats.largestImageRatio >= 0.8) return true;
+  return false;
+}
+
+function foregroundMapScore(stats) {
+  if (!stats) return -Infinity;
+  const componentReward = Math.min(12, stats.componentCount) * 2;
+  const coveragePenalty = Math.abs(stats.coverage - 0.2) * 16;
+  const giantPenalty = stats.largestImageRatio > 0.7 ? (stats.largestImageRatio - 0.7) * 30 : 0;
+  const emptyPenalty = stats.componentCount <= 0 ? 40 : 0;
+  return componentReward - coveragePenalty - giantPenalty - emptyPenalty;
+}
+
+function isForegroundFallbackBetter(primary, fallback) {
+  if (!fallback) return false;
+  if (fallback.componentCount <= 0 || fallback.coverage <= 0.0004) return false;
+  if (!primary) return true;
+  if (primary.componentCount <= 0 && fallback.componentCount > 0) return true;
+  return foregroundMapScore(fallback) > (foregroundMapScore(primary) + 0.6);
+}
+
+function buildForegroundMapFromBorderPalette(rgba, width, height, alphaThreshold = 24) {
+  const size = width * height;
+  const { colors, thresholdSq } = sampleBorderColorPalette(rgba, width, height);
+  if (!Array.isArray(colors) || !colors.length) return null;
+
+  const bgCandidate = new Uint8Array(size);
+  for (let i = 0, p = 0; i < size; i++, p += 4) {
+    const alpha = rgba[p + 3];
+    if (alpha < alphaThreshold) {
+      bgCandidate[i] = 1;
+      continue;
+    }
+
+    const distSq = nearestPaletteDistanceSq(rgba[p], rgba[p + 1], rgba[p + 2], colors);
+    if (distSq <= thresholdSq) {
+      bgCandidate[i] = 1;
+    }
+  }
+
+  const background = floodFillBackgroundCandidates(bgCandidate, width, height);
+  const map = new Uint8Array(size);
+  for (let i = 0; i < size; i++) {
+    map[i] = background[i] ? 0 : 1;
+  }
+  return map;
+}
+
+function sampleBorderColorPalette(rgba, width, height) {
+  const minSide = Math.max(1, Math.min(width, height));
+  const band = clamp(Math.round(minSide * 0.045), 1, Math.max(1, Math.floor(minSide / 4)));
+  const step = clamp(Math.round(minSide / 280), 1, 8);
+  const buckets = new Map();
+  const samples = [];
+
+  const addPixel = (x, y) => {
+    const idx = (y * width + x) * 4;
+    const a = rgba[idx + 3];
+    if (a < 8) return;
+    const r = rgba[idx];
+    const g = rgba[idx + 1];
+    const b = rgba[idx + 2];
+    const qr = r >> 4;
+    const qg = g >> 4;
+    const qb = b >> 4;
+    const key = `${qr},${qg},${qb}`;
+    const bucket = buckets.get(key) || {
+      count: 0,
+      sumR: 0,
+      sumG: 0,
+      sumB: 0
+    };
+    bucket.count += 1;
+    bucket.sumR += r;
+    bucket.sumG += g;
+    bucket.sumB += b;
+    buckets.set(key, bucket);
+    samples.push({ r, g, b });
+  };
+
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      if (x < band || y < band || x >= width - band || y >= height - band) {
+        addPixel(x, y);
+      }
+    }
+  }
+
+  const sorted = Array.from(buckets.values())
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count);
+  if (!sorted.length) {
+    return {
+      colors: [],
+      thresholdSq: 38 * 38
+    };
+  }
+
+  const colors = sorted.slice(0, 18).map((item) => ({
+    r: item.sumR / item.count,
+    g: item.sumG / item.count,
+    b: item.sumB / item.count
+  }));
+
+  let sumDist = 0;
+  let sumDist2 = 0;
+  let count = 0;
+  const sampleStep = samples.length > 3200 ? 4 : 1;
+  for (let i = 0; i < samples.length; i += sampleStep) {
+    const sample = samples[i];
+    const distSq = nearestPaletteDistanceSq(sample.r, sample.g, sample.b, colors);
+    const dist = Math.sqrt(distSq);
+    sumDist += dist;
+    sumDist2 += dist * dist;
+    count++;
+  }
+
+  const mean = count ? sumDist / count : 18;
+  const variance = count ? Math.max(0, (sumDist2 / count) - (mean * mean)) : 36;
+  const std = Math.sqrt(variance);
+  const threshold = clamp(Math.round(mean + (std * 2) + 10), 18, 92);
+  return {
+    colors,
+    thresholdSq: threshold * threshold
+  };
+}
+
+function nearestPaletteDistanceSq(r, g, b, colors) {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < colors.length; i++) {
+    const c = colors[i];
+    const dr = r - c.r;
+    const dg = g - c.g;
+    const db = b - c.b;
+    const distSq = (dr * dr) + (dg * dg) + (db * db);
+    if (distSq < best) best = distSq;
+  }
+  return best;
+}
+
+function floodFillBackgroundCandidates(candidateMap, width, height) {
+  const size = width * height;
+  const background = new Uint8Array(size);
+  const queue = new Int32Array(size);
+  let head = 0;
+  let tail = 0;
+
+  const push = (idx) => {
+    if (idx < 0 || idx >= size) return;
+    if (background[idx] || !candidateMap[idx]) return;
+    background[idx] = 1;
+    queue[tail++] = idx;
+  };
+
+  for (let x = 0; x < width; x++) {
+    push(x);
+    push((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    push(y * width);
+    push((y * width) + (width - 1));
+  }
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const x = idx % width;
+    const y = Math.floor(idx / width);
+
+    if (x > 0) push(idx - 1);
+    if (x + 1 < width) push(idx + 1);
+    if (y > 0) push(idx - width);
+    if (y + 1 < height) push(idx + width);
+  }
+
+  return background;
+}
+
+function findNearestForegroundPixel(map, width, height, x, y) {
+  const px = clamp(Math.round(x), 0, width - 1);
+  const py = clamp(Math.round(y), 0, height - 1);
+  if (map[py * width + px]) return { x: px, y: py };
+
+  const maxRadius = Math.min(Math.max(width, height), 260);
+  for (let r = 1; r <= maxRadius; r++) {
+    const left = Math.max(0, px - r);
+    const right = Math.min(width - 1, px + r);
+    const top = Math.max(0, py - r);
+    const bottom = Math.min(height - 1, py + r);
+
+    for (let xx = left; xx <= right; xx++) {
+      if (map[top * width + xx]) return { x: xx, y: top };
+      if (map[bottom * width + xx]) return { x: xx, y: bottom };
+    }
+    for (let yy = top + 1; yy < bottom; yy++) {
+      if (map[yy * width + left]) return { x: left, y: yy };
+      if (map[yy * width + right]) return { x: right, y: yy };
+    }
+  }
+  return null;
+}
+
+function computeConnectedComponentBounds(map, width, height, startIdx) {
+  if (!Number.isFinite(startIdx) || startIdx < 0 || startIdx >= map.length) return null;
+  if (!map[startIdx]) return null;
+
+  const visited = new Uint8Array(map.length);
+  const queue = new Int32Array(map.length);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = startIdx;
+  visited[startIdx] = 1;
+
+  let minX = width - 1;
+  let minY = height - 1;
+  let maxX = 0;
+  let maxY = 0;
+  let count = 0;
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const x = idx % width;
+    const y = Math.floor(idx / width);
+    count++;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+
+    if (x > 0) {
+      const n = idx - 1;
+      if (!visited[n] && map[n]) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (x + 1 < width) {
+      const n = idx + 1;
+      if (!visited[n] && map[n]) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (y > 0) {
+      const n = idx - width;
+      if (!visited[n] && map[n]) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (y + 1 < height) {
+      const n = idx + width;
+      if (!visited[n] && map[n]) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+  }
+
+  if (!count) return null;
+  return { minX, minY, maxX, maxY, count };
 }
 
 function rectFromTwoPoints(a, b) {
@@ -2949,27 +4746,50 @@ function rectFromTwoPoints(a, b) {
   const x1 = Math.max(a.x, b.x);
   const y1 = Math.max(a.y, b.y);
   return {
-    x: x0,
-    y: y0,
-    w: Math.max(1, x1 - x0),
-    h: Math.max(1, y1 - y0)
+    x: Math.floor(x0),
+    y: Math.floor(y0),
+    w: Math.max(1, Math.ceil(x1) - Math.floor(x0)),
+    h: Math.max(1, Math.ceil(y1) - Math.floor(y0))
   };
 }
 
 function clampSplitRect(rect, width, height) {
-  const x = clamp(Math.round(rect.x), 0, width - 1);
-  const y = clamp(Math.round(rect.y), 0, height - 1);
+  const x = clamp(Math.floor(rect.x), 0, width - 1);
+  const y = clamp(Math.floor(rect.y), 0, height - 1);
   const w = clamp(Math.round(rect.w), 1, width - x);
   const h = clamp(Math.round(rect.h), 1, height - y);
   return { x, y, w, h };
+}
+
+function snapRectToIntBounds(rect, width, height, shouldSnap) {
+  if (!rect) return { x: 0, y: 0, w: 1, h: 1 };
+  const snap = shouldSnap === false ? false : true;
+  if (!snap) {
+    const base = clampSplitRect(rect, width, height);
+    return base;
+  }
+
+  const x0 = clamp(Math.floor(rect.x), 0, width);
+  const y0 = clamp(Math.floor(rect.y), 0, height);
+  const x1 = clamp(Math.ceil(rect.x + rect.w), 0, width);
+  const y1 = clamp(Math.ceil(rect.y + rect.h), 0, height);
+  return {
+    x: Math.min(x0, x1),
+    y: Math.min(y0, y1),
+    w: Math.max(1, Math.abs(x1 - x0)),
+    h: Math.max(1, Math.abs(y1 - y0))
+  };
 }
 
 function paintManualStroke(job, fromPoint, toPoint) {
   const mode = moduleState.remove.manual.tool;
   const value = mode === 'erase' ? 0 : 255;
 
+  const overlayScale = getOverlaySourceScale(job);
   const display = moduleState.remove.manual.display;
-  const scale = display ? (display.scaleX + display.scaleY) / 2 : 1;
+  const scale = overlayScale
+    ? (overlayScale.scaleX + overlayScale.scaleY) / 2
+    : (display ? (display.scaleX + display.scaleY) / 2 : 1);
   const radius = Math.max(1, Math.round(moduleState.remove.manual.brushSize * scale));
 
   paintLine(job.mask, job.width, job.height, fromPoint, toPoint, radius, value);
@@ -3046,7 +4866,15 @@ async function processCurrentByMode() {
       job.status = 'processing';
       job.statusLabel = '智慧切割分析中';
       renderJobsList();
-      await applySmartSplit(job);
+      const hasPreparedRects = Array.isArray(job.splitRects) && job.splitRects.length > 0;
+      const keepPrepared = hasPreparedRects && (
+        job.splitRectSource === 'object-auto' ||
+        job.splitRectSource === 'object-manual' ||
+        job.splitRectSource === 'manual'
+      );
+      if (!keepPrepared) {
+        await applySmartSplit(job);
+      }
       await finalizeSplitJob(job, 'split-smart');
       renderJobsList();
       renderActiveJobPreview();
@@ -3055,6 +4883,12 @@ async function processCurrentByMode() {
     }
 
     if (mode === 'split-manual') {
+      if (
+        moduleState.remove.split.drawMode === 'object' &&
+        (!Array.isArray(job.splitRects) || !job.splitRects.length)
+      ) {
+        await detectAllSplitObjectsInJob(job, { silent: true, render: false });
+      }
       await finalizeSplitJob(job, 'split-manual');
       renderJobsList();
       renderActiveJobPreview();
@@ -3102,7 +4936,15 @@ async function processAllByMode() {
         job.status = 'processing';
         job.statusLabel = '智慧切割分析中';
         renderJobsList();
-        await applySmartSplit(job);
+        const hasPreparedRects = Array.isArray(job.splitRects) && job.splitRects.length > 0;
+        const keepPrepared = hasPreparedRects && (
+          job.splitRectSource === 'object-auto' ||
+          job.splitRectSource === 'object-manual' ||
+          job.splitRectSource === 'manual'
+        );
+        if (!keepPrepared) {
+          await applySmartSplit(job);
+        }
         await finalizeSplitJob(job, 'split-smart');
         okCount++;
         renderJobsList();
@@ -3111,6 +4953,12 @@ async function processAllByMode() {
       }
 
       if (mode === 'split-manual') {
+        if (
+          moduleState.remove.split.drawMode === 'object' &&
+          (!Array.isArray(job.splitRects) || !job.splitRects.length)
+        ) {
+          await detectAllSplitObjectsInJob(job, { silent: true, render: false });
+        }
         await finalizeSplitJob(job, 'split-manual');
         okCount++;
         renderJobsList();
@@ -3301,19 +5149,39 @@ function clearCurrentSplitRects() {
     return;
   }
   job.splitRects = [];
+  job.splitLines = { vertical: [], horizontal: [] };
   clearSplitOutputs(job);
+  job.splitRectSource = 'none';
   moduleState.remove.split.tempRect = null;
+  moduleState.remove.split.tempLine = null;
+  moduleState.remove.split.drawing = false;
+  moduleState.remove.split.interaction = null;
+  moduleState.remove.split.interactionHit = null;
+  moduleState.remove.split.selectedRectIndex = -1;
+  moduleState.remove.split.selectedLineIndex = -1;
+  moduleState.remove.split.selectedLineType = null;
+  moduleState.remove.split.startPoint = null;
+  moduleState.remove.split.objectPicking = false;
   job.status = 'edited';
-  job.statusLabel = '切割框已清空';
+  job.statusLabel = '切割設定已清空';
+  renderSplitResults(job);
   renderJobsList();
   renderActiveJobPreview();
 }
 
 async function applySmartSplit(job) {
+  const objectCount = await detectAllSplitObjectsInJob(job, { silent: true, render: false });
+  if (objectCount >= 2) {
+    job.status = 'edited';
+    job.statusLabel = `智慧物件分離 ${objectCount} 區`;
+    return;
+  }
+
   const rgba = await getSourceRgba(job);
   const rects = detectSmartSplitRects(job, rgba);
   job.splitRects = rects;
   clearSplitOutputs(job);
+  job.splitRectSource = 'smart-grid';
   job.status = 'edited';
   job.statusLabel = `智慧切割框 ${rects.length}`;
 }
@@ -3409,34 +5277,279 @@ function detectWhitespaceCuts(rgba, width, height, axis, threshold) {
   return cuts;
 }
 
+function buildSplitRectsFromLines(job) {
+  if (!job) return [];
+  const lines = normalizeSplitLines(job.splitLines, job.width, job.height);
+  const hasAnyLine = lines.vertical.length > 0 || lines.horizontal.length > 0;
+  if (!hasAnyLine) {
+    return [];
+  }
+
+  const xBounds = [0, ...lines.vertical.filter((x) => x > 0 && x < job.width), job.width].sort((a, b) => a - b);
+  const yBounds = [0, ...lines.horizontal.filter((y) => y > 0 && y < job.height), job.height].sort((a, b) => a - b);
+  const rects = [];
+  for (let yi = 0; yi < yBounds.length - 1; yi++) {
+    for (let xi = 0; xi < xBounds.length - 1; xi++) {
+      const x = xBounds[xi];
+      const y = yBounds[yi];
+      const w = xBounds[xi + 1] - x;
+      const h = yBounds[yi + 1] - y;
+      if (w >= 1 && h >= 1) {
+        rects.push({ x, y, w, h });
+      }
+    }
+  }
+  return rects;
+}
+
+function getSplitUniformTargetSize(rects, mode) {
+  if (!Array.isArray(rects) || !rects.length) return null;
+  if (mode !== 'max-rect' && mode !== 'max-square') return null;
+
+  let maxW = 1;
+  let maxH = 1;
+  let maxSide = 1;
+  rects.forEach((r) => {
+    maxW = Math.max(maxW, Math.max(1, Math.round(r.w || 1)));
+    maxH = Math.max(maxH, Math.max(1, Math.round(r.h || 1)));
+    maxSide = Math.max(maxSide, Math.max(1, Math.round(Math.max(r.w || 1, r.h || 1))));
+  });
+
+  if (mode === 'max-square') {
+    return { w: maxSide, h: maxSide };
+  }
+  return { w: maxW, h: maxH };
+}
+
+function getPieceSquareTargetSize(rect) {
+  if (!rect) return { w: 1, h: 1 };
+  const side = Math.max(1, Math.round(Math.max(rect.w || 1, rect.h || 1)));
+  return { w: side, h: side };
+}
+
+function buildUniformSplitDrawPlan(rect, targetW, targetH, imageW, imageH) {
+  const w = Math.max(1, Math.round(targetW));
+  const h = Math.max(1, Math.round(targetH));
+  const cx = rect.x + (rect.w / 2);
+  const cy = rect.y + (rect.h / 2);
+
+  let srcX = Math.round(cx - (w / 2));
+  let srcY = Math.round(cy - (h / 2));
+  let srcW = w;
+  let srcH = h;
+  let dstX = 0;
+  let dstY = 0;
+
+  if (srcX < 0) {
+    dstX = -srcX;
+    srcW += srcX;
+    srcX = 0;
+  }
+  if (srcY < 0) {
+    dstY = -srcY;
+    srcH += srcY;
+    srcY = 0;
+  }
+  if (srcX + srcW > imageW) {
+    srcW = imageW - srcX;
+  }
+  if (srcY + srcH > imageH) {
+    srcH = imageH - srcY;
+  }
+  if (dstX + srcW > w) {
+    srcW = w - dstX;
+  }
+  if (dstY + srcH > h) {
+    srcH = h - dstY;
+  }
+
+  srcW = Math.max(0, Math.round(srcW));
+  srcH = Math.max(0, Math.round(srcH));
+  return {
+    canvasW: w,
+    canvasH: h,
+    srcX: Math.round(srcX),
+    srcY: Math.round(srcY),
+    srcW,
+    srcH,
+    dstX: Math.round(dstX),
+    dstY: Math.round(dstY)
+  };
+}
+
+function expandRectWithSeamPad(rect, width, height, seamPad) {
+  const pad = Math.max(0, Math.round(seamPad) || 0);
+  if (pad <= 0) return rect;
+  const left = clamp(rect.x - pad, 0, width);
+  const top = clamp(rect.y - pad, 0, height);
+  const right = clamp(rect.x + rect.w + pad, 0, width);
+  const bottom = clamp(rect.y + rect.h + pad, 0, height);
+  return {
+    x: left,
+    y: top,
+    w: Math.max(1, right - left),
+    h: Math.max(1, bottom - top)
+  };
+}
+
+function trimDuplicateEdgeRowsAndCols(canvas, maxTrim = 6, tolerance = 10) {
+  if (!canvas) return canvas;
+  const width = canvas.width;
+  const height = canvas.height;
+  if (!width || !height || width < 3 || height < 3) return canvas;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+  const source = ctx.getImageData(0, 0, width, height);
+  const data = source.data;
+  const channelTolerance = clamp(Math.round(Number(tolerance) || 10), 1, 40);
+  const alphaTolerance = Math.max(8, channelTolerance * 2);
+  const similarityThreshold = 0.94;
+
+  const pixelsSimilar = (idxA, idxB) => {
+    const aA = data[idxA + 3];
+    const aB = data[idxB + 3];
+    if (aA <= 3 && aB <= 3) return true;
+    if (Math.abs(aA - aB) > alphaTolerance) return false;
+    const dr = Math.abs(data[idxA] - data[idxB]);
+    const dg = Math.abs(data[idxA + 1] - data[idxB + 1]);
+    const db = Math.abs(data[idxA + 2] - data[idxB + 2]);
+    return dr <= channelTolerance && dg <= channelTolerance && db <= channelTolerance;
+  };
+
+  const rowsMatch = (y0, y1) => {
+    let similar = 0;
+    let idx0 = y0 * width * 4;
+    let idx1 = y1 * width * 4;
+    for (let x = 0; x < width; x++) {
+      if (pixelsSimilar(idx0, idx1)) similar++;
+      idx0 += 4;
+      idx1 += 4;
+    }
+    return (similar / width) >= similarityThreshold;
+  };
+
+  const colsMatch = (x0, x1) => {
+    let similar = 0;
+    for (let y = 0; y < height; y++) {
+      const idx0 = (y * width + x0) * 4;
+      const idx1 = (y * width + x1) * 4;
+      if (pixelsSimilar(idx0, idx1)) similar++;
+    }
+    return (similar / height) >= similarityThreshold;
+  };
+
+  let top = 0;
+  let bottom = height;
+  let left = 0;
+  let right = width;
+  let trimCount = 0;
+
+  while (trimCount < maxTrim && top + 2 <= bottom - 1 && rowsMatch(top, top + 1)) {
+    top += 1;
+    trimCount += 1;
+  }
+
+  trimCount = 0;
+  while (trimCount < maxTrim && bottom - 2 >= top + 1 && rowsMatch(bottom - 1, bottom - 2)) {
+    bottom -= 1;
+    trimCount += 1;
+  }
+
+  trimCount = 0;
+  while (trimCount < maxTrim && left + 2 <= right - 1 && colsMatch(left, left + 1)) {
+    left += 1;
+    trimCount += 1;
+  }
+
+  trimCount = 0;
+  while (trimCount < maxTrim && right - 2 >= left + 1 && colsMatch(right - 1, right - 2)) {
+    right -= 1;
+    trimCount += 1;
+  }
+
+  const targetW = Math.max(1, right - left);
+  const targetH = Math.max(1, bottom - top);
+  if (targetW === width && targetH === height) return canvas;
+
+  const trimmed = document.createElement('canvas');
+  trimmed.width = targetW;
+  trimmed.height = targetH;
+  const tctx = trimmed.getContext('2d');
+  if (!tctx) return canvas;
+  tctx.drawImage(canvas, left, top, targetW, targetH, 0, 0, targetW, targetH);
+  return trimmed;
+}
+
 async function finalizeSplitJob(job, mode) {
-  const rects = (job.splitRects || []).map((r) => clampSplitRect(r, job.width, job.height))
-    .filter((r) => r.w >= 2 && r.h >= 2);
+  const isLineMode = mode === 'split-manual' && moduleState.remove.split.drawMode === 'line';
+  const lineRects = buildSplitRectsFromLines(job);
+  const hasManualRects = Array.isArray(job.splitRects) && job.splitRects.length > 0;
+  const baseRects = isLineMode
+    ? lineRects
+    : (hasManualRects ? job.splitRects : lineRects);
+  const rects = baseRects.map((r) => clampSplitRect(r, job.width, job.height)).filter((r) => r.w >= 1 && r.h >= 1);
+
   if (!rects.length) {
-    throw new Error('尚未設定切割框');
+    throw new Error('尚未設定切割框或切割線');
   }
 
   clearSplitOutputs(job);
 
   const base = toSafeBaseName(job.fileName);
+  const seamPad = isLineMode ? 0 : (Number(moduleState.remove.split.seamPad) || 0);
+  const paddedRects = rects.map((r) => expandRectWithSeamPad(r, job.width, job.height, seamPad));
+  const uniformMode = String(moduleState.remove.split.uniformOutput || 'none');
+  const usePieceSquare = uniformMode === 'piece-square';
+  const uniformTarget = getSplitUniformTargetSize(paddedRects, uniformMode);
+  const useUniform = !!uniformTarget || usePieceSquare;
   const outputs = [];
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i];
+  for (let i = 0; i < paddedRects.length; i++) {
+    const padded = paddedRects[i];
     const canvas = document.createElement('canvas');
-    canvas.width = r.w;
-    canvas.height = r.h;
+    if (useUniform) {
+      const target = usePieceSquare ? getPieceSquareTargetSize(padded) : uniformTarget;
+      const plan = buildUniformSplitDrawPlan(padded, target.w, target.h, job.width, job.height);
+      canvas.width = plan.canvasW;
+      canvas.height = plan.canvasH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (plan.srcW > 0 && plan.srcH > 0) {
+        ctx.drawImage(
+          job.image,
+          plan.srcX,
+          plan.srcY,
+          plan.srcW,
+          plan.srcH,
+          plan.dstX,
+          plan.dstY,
+          plan.srcW,
+          plan.srcH
+        );
+      }
+    } else {
+      canvas.width = padded.w;
+      canvas.height = padded.h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.drawImage(job.image, padded.x, padded.y, padded.w, padded.h, 0, 0, padded.w, padded.h);
+    }
+
     const ctx = canvas.getContext('2d');
     if (!ctx) continue;
-    ctx.drawImage(job.image, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-    const blob = await canvasToBlob(canvas, 'image/png');
+    const outputCanvas = (moduleState.remove.split.trimEdges && !useUniform)
+      ? trimDuplicateEdgeRowsAndCols(canvas, 6, moduleState.remove.split.trimEdgeTolerance)
+      : canvas;
+    const blob = await canvasToBlob(outputCanvas, 'image/png');
     if (!blob) continue;
     const url = URL.createObjectURL(blob);
     registerRemoveObjectUrl(url);
     outputs.push({
       blob,
       url,
-      width: r.w,
-      height: r.h,
+      width: outputCanvas.width,
+      height: outputCanvas.height,
       name: `${base}_part_${String(i + 1).padStart(2, '0')}.png`
     });
   }
@@ -3464,21 +5577,23 @@ async function downloadCurrentSplitZip() {
     if (!job.splitOutputs || !job.splitOutputs.length) {
       await finalizeSplitJob(job, moduleState.remove.mode);
     }
+    const customNames = getSplitCustomNameList();
+    const namedOutputs = collectSplitDownloadItems(job.splitOutputs, customNames).items;
 
     const JSZipClass = await ensureJSZip();
     if (!JSZipClass) {
-      job.splitOutputs.forEach((item, idx) => {
+      namedOutputs.forEach((item, idx) => {
         setTimeout(() => downloadBlob(item.blob, item.name), idx * 200);
       });
-      showToast(`已下載 ${job.splitOutputs.length} 張切割圖片`, 'success');
+      showToast(`已下載 ${namedOutputs.length} 張切割圖片`, 'success');
       return;
     }
 
     const zip = new JSZipClass();
-    job.splitOutputs.forEach((item) => zip.file(item.name, item.blob));
+    namedOutputs.forEach((item) => zip.file(item.name, item.blob));
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     downloadBlob(zipBlob, `${toSafeBaseName(job.fileName)}_split.zip`);
-    showToast(`已下載切割 ZIP（${job.splitOutputs.length} 張）`, 'success');
+    showToast(`已下載切割 ZIP（${namedOutputs.length} 張）`, 'success');
   } catch (error) {
     showToast(`下載切割失敗: ${error.message}`, 'error');
   }
@@ -3492,7 +5607,7 @@ async function downloadAllSplitZip() {
   }
 
   for (const job of jobs) {
-    if ((!job.splitOutputs || !job.splitOutputs.length) && Array.isArray(job.splitRects) && job.splitRects.length) {
+    if (!job.splitOutputs || !job.splitOutputs.length) {
       try {
         await finalizeSplitJob(job, moduleState.remove.mode);
       } catch (error) {
@@ -3502,11 +5617,17 @@ async function downloadAllSplitZip() {
   }
 
   const JSZipClass = await ensureJSZip();
+  const customNames = getSplitCustomNameList();
+  const useCustomNames = customNames.length > 0;
   if (!JSZipClass) {
     let delay = 0;
+    let indexOffset = 0;
+    const usedNames = new Set();
     for (const job of jobs) {
       if (!job.splitOutputs || !job.splitOutputs.length) continue;
-      job.splitOutputs.forEach((item) => {
+      const namedItems = collectSplitDownloadItems(job.splitOutputs, customNames, indexOffset, usedNames);
+      indexOffset = namedItems.nextIndex;
+      namedItems.items.forEach((item) => {
         setTimeout(() => downloadBlob(item.blob, item.name), delay);
         delay += 180;
       });
@@ -3518,13 +5639,27 @@ async function downloadAllSplitZip() {
 
   const zip = new JSZipClass();
   let count = 0;
-  for (const job of jobs) {
-    if (!job.splitOutputs || !job.splitOutputs.length) continue;
-    const folder = zip.folder(toSafeBaseName(job.fileName));
-    job.splitOutputs.forEach((item) => {
-      folder.file(item.name, item.blob);
-      count++;
-    });
+  if (useCustomNames) {
+    let indexOffset = 0;
+    const usedNames = new Set();
+    for (const job of jobs) {
+      if (!job.splitOutputs || !job.splitOutputs.length) continue;
+      const namedItems = collectSplitDownloadItems(job.splitOutputs, customNames, indexOffset, usedNames);
+      indexOffset = namedItems.nextIndex;
+      namedItems.items.forEach((item) => {
+        zip.file(item.name, item.blob);
+        count++;
+      });
+    }
+  } else {
+    for (const job of jobs) {
+      if (!job.splitOutputs || !job.splitOutputs.length) continue;
+      const folder = zip.folder(toSafeBaseName(job.fileName));
+      job.splitOutputs.forEach((item) => {
+        folder.file(item.name, item.blob);
+        count++;
+      });
+    }
   }
   if (!count) {
     showToast('尚未產生切割結果', 'warning');
@@ -3784,6 +5919,8 @@ function buildSplitAiPayload(jobs, scope, extraPrompt) {
   }));
 
   const baseInstruction = [
+    '任務名稱：image-split-request',
+    '你是影像處理模型，請直接對輸入圖片產生可切割區塊，不要詢問額外資訊。',
     '你是圖片切割模型。',
     '請對每張圖片回傳可切割區塊 boxes，座標需對應原圖像素。',
     'boxes 每項格式為 {x,y,w,h,label}，不得超出圖片邊界。',

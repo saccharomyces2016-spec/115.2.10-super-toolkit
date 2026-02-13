@@ -14,10 +14,9 @@ const TOOL_CATEGORIES = [
   {
     id: 'design',
     icon: '🎨',
-    name: '設計工具',
+    name: '創作工作站',
     tools: [
-      { id: 'font-gallery', name: '字體畫廊', module: 'text-tools' },
-      { id: 'image-editor', name: '圖文編輯器', module: 'design-tools' }
+      { id: 'studio', name: '創作工作站', module: 'design-tools' }
     ]
   },
   {
@@ -25,8 +24,7 @@ const TOOL_CATEGORIES = [
     icon: '📷',
     name: '圖片工具',
     tools: [
-      { id: 'compress', name: '圖片壓縮', module: 'image-tools', context: { tool: 'compress' } },
-      { id: 'remove-bg', name: '圖片去背', module: 'image-tools', context: { tool: 'remove-bg' } }
+      { id: 'processor', name: '圖片處理', module: 'image-tools', context: { tool: 'processor' } }
     ]
   },
   {
@@ -83,7 +81,6 @@ class App {
     this.setupNavigation();
     this.setupTheme();
     this.setupSearch();
-    this.setupRouting();
     this.setupRouting();
     this.setupMobileMenu();
     this.setupSidebarCollapse();
@@ -235,8 +232,36 @@ class App {
       return;
     }
 
-    // 解析路由: category/tool
-    const [category, toolId] = hash.split('/');
+    // 解析路由: category/tool?mode=...
+    const [path, rawQuery] = hash.split('?');
+    const query = new URLSearchParams(String(rawQuery || '').replace(/^\?/, ''));
+    const requestedMode = (query.get('mode') || '').trim();
+    const [category, toolId] = path.split('/');
+
+    const toolAlias = {
+      'font-gallery': 'studio',
+      'image-editor': 'studio'
+    };
+    const legacyModeAlias = {
+      'font-gallery': 'font',
+      'image-editor': 'editor'
+    };
+    const resolvedToolId = toolAlias[toolId] || toolId;
+    const resolvedMode = requestedMode || legacyModeAlias[toolId] || (this.contextToolMode(toolId) || 'editor');
+    const normalizedMode = this.normalizeMode(resolvedMode);
+    const canonicalQuery = normalizedMode === 'editor' ? '' : `?mode=${encodeURIComponent(normalizedMode)}`;
+
+    // 兼容舊網址：保留直接點擊同一個工作站，避免兩個分類看起來分裂
+    if (resolvedToolId !== toolId || (requestedMode && normalizedMode === 'editor') || (requestedMode && requestedMode !== normalizedMode)) {
+      window.location.hash = `#${category}/${resolvedToolId}${canonicalQuery}`;
+      return;
+    }
+
+    // 舊路由相容：統一導向圖片處理單一入口
+    if (category === 'image' && (toolId === 'compress' || toolId === 'remove-bg')) {
+      window.location.hash = '#image/processor';
+      return;
+    }
 
     // 查找對應的工具配置
     const categoryConfig = TOOL_CATEGORIES.find(c => c.id === category);
@@ -245,37 +270,41 @@ class App {
       return;
     }
 
-    const toolConfig = categoryConfig.tools.find(t => t.id === toolId);
+    const toolConfig = categoryConfig.tools.find(t => t.id === resolvedToolId);
     if (!toolConfig) {
       this.show404();
       return;
     }
 
     // 更新當前路由
-    this.currentRoute = hash;
-    appState.setCurrentRoute(hash);
+    const canonicalHash = `${category}/${resolvedToolId}${canonicalQuery}`;
+    this.currentRoute = canonicalHash;
+    appState.setCurrentRoute(canonicalHash);
 
     // 載入模組
     try {
       const context = {
         category: category,
-        tool: toolId,
+        tool: resolvedToolId,
+        mode: resolvedMode,
+        requestedMode,
+        resolvedMode: normalizedMode,
         ...(toolConfig.context || {})
       };
 
       await moduleLoader.load(toolConfig.module, this.container, context);
 
       // 更新側邊欄高亮
-      this.updateActiveNav(hash);
+      this.updateActiveNav(canonicalHash);
 
       // 更新頁面標題
       document.title = `${toolConfig.name} - 115.2.10 超級工具包`;
 
       // 添加到最近使用
       appState.addRecentTool({
-        id: hash,
+        id: canonicalHash,
         name: toolConfig.name,
-        route: hash
+        route: canonicalHash
       });
 
     } catch (error) {
@@ -286,12 +315,37 @@ class App {
   }
 
   /**
+   * 解析工具模式
+   * @param {string} toolId - 子工具 ID
+   * @returns {string}
+   */
+  contextToolMode(toolId) {
+    if (toolId === 'font-gallery') return 'font';
+    if (toolId === 'studio-font') return 'font';
+    if (toolId === 'image-editor') return 'editor';
+    return 'editor';
+  }
+
+  normalizeMode(mode) {
+    if (mode === 'font') return 'font';
+    if (mode === 'editor') return 'editor';
+    return 'editor';
+  }
+
+  getCurrentRoutePath() {
+    const hash = window.location.hash.slice(1);
+    if (!hash) return '';
+    return hash.split('?')[0];
+  }
+
+  /**
    * 更新側邊欄高亮
    */
   updateActiveNav(hash) {
+    const activePath = this.getCurrentRoutePath() || hash;
     document.querySelectorAll('.nav-item').forEach(item => {
-      const itemHash = item.getAttribute('href').slice(1);
-      if (itemHash === hash) {
+      const itemHash = item.getAttribute('href').slice(1).split('?')[0];
+      if (itemHash === activePath) {
         item.classList.add('active');
       } else {
         item.classList.remove('active');
