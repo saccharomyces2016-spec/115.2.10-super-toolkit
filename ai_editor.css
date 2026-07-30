@@ -259,6 +259,19 @@ textarea {
   white-space: pre-wrap;
 }
 
+.embedded-ai .layout {
+  max-width: none;
+  padding: 10px;
+}
+
+.embedded-ai .stage {
+  min-height: calc(100vh - 20px);
+}
+
+.embedded-ai .panel {
+  min-width: 0;
+}
+
 .split {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -342,4 +355,3 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
-

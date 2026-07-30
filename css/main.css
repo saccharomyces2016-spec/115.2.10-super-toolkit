@@ -136,6 +136,10 @@ body {
   background: var(--color-bg);
 }
 
+.app-container.sidebar-collapsed {
+  grid-template-columns: var(--sidebar-width-collapsed) 1fr;
+}
+
 /* ====================================
    側邊欄
    ==================================== */

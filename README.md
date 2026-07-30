@@ -41,10 +41,11 @@
     ```
 
 2.  **快速啟動（建議）**:
-    * 直接雙擊 `start_ai_editor.command`（會自動開後台 + 開瀏覽器）
+    * 直接雙擊 `start.command`（會自動在背景啟動後台 + 開瀏覽器）
 
 3.  **開啟 AI 編輯器**:
     * 在瀏覽器開啟：`http://127.0.0.1:8787/ai_editor.html`
+    * 若 `8787` 被占用，啟動器會自動改用 `8788~8795`
 
 4.  **使用方式**:
     * 預設建議先用「內建自動（不用金鑰）」試流程。
@@ -119,6 +120,43 @@ python3 batch_chatgpt_web_image.py \
 * `--headless`：背景執行（不開視窗）
 * `--browser-channel ""`：不用 Chrome channel，改用 Playwright 預設 Chromium
 * `--no-ensure-image-mode`：若你的介面找不到「圖片模式」按鈕，可關閉自動切換
+
+---
+
+## 1.4 圖片/影片風格分析（可給外部 AI 直接調用）
+
+新增腳本：`analyze_media_style.py`  
+用途：離線分析本機圖片與影片，輸出完整 JSON（風格標籤、優缺點、建議、分數、外部 AI 請求格式）。
+
+### 快速使用
+
+```bash
+cd /Users/yujunwei/Projects/115.2.10 超級工具包
+
+# 單張圖片
+python3 analyze_media_style.py images/output_senty.png --output /tmp/media_intel.json
+
+# 資料夾（含子目錄）
+python3 analyze_media_style.py /path/to/assets --recursive --output /tmp/media_intel.json
+
+# 影片（取樣 12 幀）
+python3 analyze_media_style.py /path/to/video.mp4 --video-samples 12 --output /tmp/media_intel.json
+
+# 另外輸出「外部 AI 請求專用 JSON」
+python3 analyze_media_style.py /path/to/assets --recursive \
+  --output /tmp/media_intel.json \
+  --ai-request-output /tmp/media_ai_requests.json
+```
+
+### 主要輸出欄位
+
+* `results[].metrics`：技術分析指標（亮度、對比、銳利、噪點、構圖、色彩等）
+* `results[].analysis`：風格標籤、優點、缺點、改善建議
+* `results[].style_signature`：12 維風格指紋（可做相似度比對/聚類）
+* `results[].external_ai_request`：可直接丟給外部 LLM 的請求模板與回傳 JSON 結構
+* `ai_call_guide`：整體串接流程說明
+
+> 另外，網頁版側邊欄也新增了 **「圖片工具 > 媒體智慧分析」**，可直接在瀏覽器上傳圖片/影片做分析與匯出 JSON。
 
 ## 2. 如何新增字體 (維護操作)
 

@@ -360,6 +360,7 @@
         history: [],
         historyIndex: -1
     };
+    let docDeleteKeyHandler = null;
 
     const MAX_HISTORY = 20;
 
@@ -409,18 +410,23 @@
 
     // --- UI Elements ---
     const el = {
+        editorHost: document.querySelector(".integrated-editor-host"),
+        toggleLeftPanelBtn: $("toggle-left-panel-btn"),
         stage: $("ie-stage"),
         emptyState: $("empty-state"),
         canvasWrap: $("canvas-wrap"),
         dropHint: $("drop-hint"),
 
         bgInput: $("bg-input"),
+        bgUploadBtn: $("bg-upload-btn"),
         canvas: $("canvas"),
 
         // Text
         textInput: $("ie-text-input"),
         removePunctuation: $("ie-remove-punctuation"),
         addTextBtn: $("add-text-btn"),
+        textPropertiesPanel: $("text-properties-panel"),
+        globalPropertiesPanel: $("global-properties-panel"),
 
         // Layers
         layers: $("layers"),
@@ -447,6 +453,9 @@
         finePanelOpacity: $("fine-panel-opacity"),
         finePanelPadding: $("fine-panel-padding"),
         finePanelRadius: $("fine-panel-radius"),
+        fontPreviewInput: $("font-preview-input"),
+        fontPreviewText: $("font-preview-text"),
+        fontPreviewMeta: $("font-preview-meta"),
 
         // JSON
         copyJsonBtn: $("copy-json-btn"),
@@ -746,7 +755,10 @@
         });
 
         // Keyboard Delete
-        document.addEventListener("keydown", (e) => {
+        if (docDeleteKeyHandler) {
+            document.removeEventListener("keydown", docDeleteKeyHandler);
+        }
+        docDeleteKeyHandler = (e) => {
             if ((e.key === "Delete" || e.key === "Backspace")) {
                 // Check if user is typing in an input
                 const tag = document.activeElement.tagName.toLowerCase();
@@ -764,7 +776,8 @@
                     syncFineTuneFromLayer();
                 }
             }
-        });
+        };
+        document.addEventListener("keydown", docDeleteKeyHandler);
     }
 
     function syncFineTuneFromLayer() {
@@ -775,7 +788,10 @@
             el.textInput.value = layer ? layer.text : "";
         }
 
-        if (!layer) return;
+        if (!layer) {
+            updateFontPreview();
+            return;
+        }
 
         // Safety checks for inputs
         const fonts = ensureFonts();
@@ -806,6 +822,7 @@
         if (el.finePanelOpacity) el.finePanelOpacity.value = String(clamp(Number(pRgba.a ?? 0), 0, 1));
         if (el.finePanelPadding) el.finePanelPadding.value = String(Number(panel.paddingRel ?? 0.25));
         if (el.finePanelRadius) el.finePanelRadius.value = String(Number(panel.radiusRel ?? 0.25));
+        updateFontPreview();
     }
 
     function applyFineTuneToLayer(opts) {
@@ -844,10 +861,79 @@
         if (el.finePanelRadius) layer.panel.radiusRel = parseFloat(el.finePanelRadius.value || "0.25");
 
         render();
+        updateFontPreview();
         if (commit) pushHistory();
     }
 
+    function setLeftPanelCollapsed(collapsed) {
+        const host = el.editorHost;
+        if (!host) return;
+        const finalValue = !!collapsed;
+        host.classList.toggle("ie-left-collapsed", finalValue);
+        if (el.toggleLeftPanelBtn) {
+            el.toggleLeftPanelBtn.textContent = finalValue ? "⟩ 展開左欄" : "⟨ 收合左欄";
+            el.toggleLeftPanelBtn.setAttribute("aria-pressed", finalValue ? "true" : "false");
+        }
+        try {
+            localStorage.setItem("studio.leftPanelCollapsed", finalValue ? "1" : "0");
+        } catch (e) {
+            // Ignore storage errors in private mode or restricted env.
+        }
+    }
+
+    function updateFontPreview() {
+        if (!el.fontPreviewText) return;
+
+        const fonts = ensureFonts();
+        const layer = state.layers[state.selectedLayer] || null;
+        const fallbackFont = String((fonts[0] && fonts[0].family) || "sans-serif");
+        const fontFamily = String(
+            (layer && layer.fontFamily) ||
+            (el.fineFont && el.fineFont.value) ||
+            fallbackFont
+        );
+
+        const customPreviewText = String((el.fontPreviewInput && el.fontPreviewInput.value) || "").trim();
+        const layerPreview = layer ? String(layer.text || "").split("\n").filter(Boolean).slice(0, 2).join("  ") : "";
+        const displayText = customPreviewText || layerPreview || "Aa 字型預覽 Font Preview 123";
+
+        const fillColor = String((layer && layer.fill) || "#eef4ff");
+        const fontSizeRel = layer ? Number(layer.fontSizeRel ?? 0.08) : Number((el.fineSize && el.fineSize.value) || 0.08);
+        const lineHeight = layer ? Number(layer.lineHeight ?? 1.2) : Number((el.fineLh && el.fineLh.value) || 1.2);
+        const letterSpacingRel = layer ? Number(layer.letterSpacingRel ?? 0) : Number((el.fineLetterSpacing && el.fineLetterSpacing.value) || 0);
+
+        const previewFontPx = clamp(Math.round(clamp(fontSizeRel || 0.08, 0.02, 0.2) * 680), 26, 72);
+        const previewSpacing = Math.round(letterSpacingRel * previewFontPx * 100) / 100;
+
+        el.fontPreviewText.textContent = displayText;
+        el.fontPreviewText.style.fontFamily = `"${fontFamily}", sans-serif`;
+        el.fontPreviewText.style.color = fillColor;
+        el.fontPreviewText.style.fontSize = `${previewFontPx}px`;
+        el.fontPreviewText.style.lineHeight = String(clamp(lineHeight || 1.2, 0.8, 3));
+        el.fontPreviewText.style.letterSpacing = `${previewSpacing}px`;
+
+        if (el.fontPreviewMeta) {
+            if (layer) {
+                el.fontPreviewMeta.textContent = `圖層 ${state.selectedLayer + 1} ｜ ${fontFamily} ｜ ${previewFontPx}px`;
+            } else {
+                el.fontPreviewMeta.textContent = `未選圖層 ｜ 預設字型 ${fontFamily}`;
+            }
+        }
+    }
+
+    function updatePropertyPanels() {
+        const hasSelection = state.selectedLayer >= 0 && !!state.layers[state.selectedLayer];
+        if (el.textPropertiesPanel) {
+            el.textPropertiesPanel.style.display = hasSelection ? "block" : "none";
+        }
+        if (el.globalPropertiesPanel) {
+            el.globalPropertiesPanel.style.display = hasSelection ? "none" : "block";
+        }
+    }
+
     function updateLayersUI() {
+        updatePropertyPanels();
+
         // Also update selection status text
         const statusEl = $("current-layer-name");
         if (statusEl) {
@@ -865,6 +951,7 @@
         el.layers.innerHTML = "";
         if (!state.layers || state.layers.length === 0) {
             el.layers.innerHTML = '<div style="color:#999; text-align:center; padding:10px; font-size:12px;">尚無圖層</div>';
+            updateFontPreview();
             return;
         }
         state.layers.forEach((layer, idx) => {
@@ -896,6 +983,7 @@
             });
             el.layers.appendChild(item);
         });
+        updateFontPreview();
     }
 
     // Expose for HTML buttons
@@ -1210,59 +1298,93 @@
         });
     }
 
-    function importJson() {
-        const raw = el.importJsonText.value.trim();
-        if (!raw) return;
+    function resolveImportedVariants(data) {
+        if (!data) return [];
+        if (Array.isArray(data)) {
+            if (data.length > 0 && data[0] && data[0].layers) return data;
+            for (let i = 0; i < data.length; i++) {
+                const nested = resolveImportedVariants(data[i]);
+                if (nested.length) return nested;
+            }
+            return [];
+        }
+        if (typeof data !== "object") return [];
+        if (Array.isArray(data.variants) && data.variants.length) return data.variants;
+        if (data.layers) return [data];
+
+        const nestedKeys = ["result", "response", "payload", "data", "editorState", "design", "output", "patch"];
+        for (const key of nestedKeys) {
+            if (data[key] == null) continue;
+            const nested = resolveImportedVariants(data[key]);
+            if (nested.length) return nested;
+        }
+        return [];
+    }
+
+    function applyImportedVariants(variants) {
+        if (!Array.isArray(variants) || variants.length === 0 || !variants[0] || !variants[0].layers) return false;
+        state.layers = variants[0].layers.map(normalizeImportedLayer).filter(Boolean);
+        state.selectedLayer = -1;
+
+        // If background filter settings exist, apply them.
+        const bgFilters = variants[0].background && variants[0].background.filters;
+        if (bgFilters && el.filterBrightness && el.filterContrast && el.filterSharpen) {
+            el.filterBrightness.value = String(parseInt(bgFilters.brightness || 0, 10) || 0);
+            el.filterContrast.value = String(parseInt(bgFilters.contrast || 0, 10) || 0);
+            el.filterSharpen.value = String(parseInt(bgFilters.sharpen || 0, 10) || 0);
+            scheduleApplyFilters();
+        }
+
+        render();
+        updateLayersUI();
+        pushHistory();
+        return true;
+    }
+
+    function importJson(input) {
+        const raw = typeof input === "string" ? input.trim() : String((el.importJsonText && el.importJsonText.value) || "").trim();
+        if (!raw && !(input && typeof input === "object")) return false;
 
         try {
-            const data = extractFirstJsonObject(raw);
+            const data = input && typeof input === "object" ? input : extractFirstJsonObject(raw);
             if (!data) throw new Error("no_json");
 
-            let variants = [];
-            if (data.variants) variants = data.variants;
-            else if (Array.isArray(data)) variants = data;
-            else if (data.layers) variants = [data];
-
-            if (variants.length > 0 && variants[0].layers) {
-                state.layers = variants[0].layers.map(normalizeImportedLayer).filter(Boolean);
-                state.selectedLayer = -1;
-
-                // If background filter settings exist, apply them.
-                const bgFilters = variants[0].background && variants[0].background.filters;
-                if (bgFilters && el.filterBrightness && el.filterContrast && el.filterSharpen) {
-                    el.filterBrightness.value = String(parseInt(bgFilters.brightness || 0, 10) || 0);
-                    el.filterContrast.value = String(parseInt(bgFilters.contrast || 0, 10) || 0);
-                    el.filterSharpen.value = String(parseInt(bgFilters.sharpen || 0, 10) || 0);
-                    scheduleApplyFilters();
-                }
-
-                render();
-                updateLayersUI();
-                pushHistory();
+            const variants = resolveImportedVariants(data);
+            if (applyImportedVariants(variants)) {
                 alert("成功匯入版面設計！");
-            } else {
-                alert("JSON 格式不符");
+                return true;
             }
+            alert("JSON 格式不符");
+            return false;
         } catch (e) {
             console.error(e);
             alert("解析 JSON 失敗");
+            return false;
         }
     }
 
     // --- Main Init ---
     window.initIntegratedEditor = function () {
+        if (LIFECYCLE.initialized && typeof window.destroyIntegratedEditor === "function") {
+            window.destroyIntegratedEditor();
+        }
         console.log("Initializing Integrated Editor v2...");
 
         // Refs
+        el.editorHost = document.querySelector(".integrated-editor-host");
+        el.toggleLeftPanelBtn = $("toggle-left-panel-btn");
         el.stage = $("ie-stage");
         el.emptyState = $("empty-state");
         el.canvasWrap = $("canvas-wrap");
         el.dropHint = $("drop-hint");
         el.bgInput = $("bg-input");
+        el.bgUploadBtn = $("bg-upload-btn");
         el.canvas = $("canvas");
         el.textInput = $("ie-text-input");
         el.removePunctuation = $("ie-remove-punctuation");
         el.addTextBtn = $("add-text-btn");
+        el.textPropertiesPanel = $("text-properties-panel");
+        el.globalPropertiesPanel = $("global-properties-panel");
         el.showGuides = $("ie-show-guides");
 
         el.copyJsonBtn = $("copy-json-btn");
@@ -1282,6 +1404,7 @@
         el.fineAutoFit = $("fine-auto-fit");
         el.fineStroke = $("fine-stroke");
         el.fineStrokeC = $("fine-stroke-c");
+        el.fineAlign = $("fine-align");
         el.fineShadowColor = $("fine-shadow-color");
         el.fineShadowOpacity = $("fine-shadow-opacity");
         el.fineShadowBlur = $("fine-shadow-blur");
@@ -1291,6 +1414,9 @@
         el.finePanelOpacity = $("fine-panel-opacity");
         el.finePanelPadding = $("fine-panel-padding");
         el.finePanelRadius = $("fine-panel-radius");
+        el.fontPreviewInput = $("font-preview-input");
+        el.fontPreviewText = $("font-preview-text");
+        el.fontPreviewMeta = $("font-preview-meta");
 
         el.filterBrightness = $("filter-brightness");
         el.filterContrast = $("filter-contrast");
@@ -1345,6 +1471,20 @@
                     loadBgImage(e.target.files[0]);
                 }
             });
+        }
+        if (el.bgUploadBtn && el.bgInput) {
+            el.bgUploadBtn.addEventListener("click", () => el.bgInput.click());
+        }
+        if (el.toggleLeftPanelBtn) {
+            el.toggleLeftPanelBtn.addEventListener("click", () => {
+                const host = el.editorHost;
+                const currentlyCollapsed = !!(host && host.classList.contains("ie-left-collapsed"));
+                setLeftPanelCollapsed(!currentlyCollapsed);
+            });
+        }
+        if (el.fontPreviewInput) {
+            el.fontPreviewInput.addEventListener("input", updateFontPreview);
+            el.fontPreviewInput.addEventListener("change", updateFontPreview);
         }
 
         // Helper: Load Image
@@ -1408,6 +1548,7 @@
                 render();
                 if (commit) pushHistory();
             }
+            updateFontPreview();
         }
 
         if (el.textInput) {
@@ -1598,8 +1739,82 @@
         // Populate Font Selects
         if (el.fineFont) populateFontSelect(el.fineFont);
 
+        let leftCollapsed = false;
+        try {
+            leftCollapsed = localStorage.getItem("studio.leftPanelCollapsed") === "1";
+        } catch (e) {
+            leftCollapsed = false;
+        }
+        setLeftPanelCollapsed(leftCollapsed);
+
         initInteraction();
+        updateLayersUI();
+        updateFontPreview();
         render(); // Initial clear
+        setEditorInitialized(true);
+    };
+
+    window.destroyIntegratedEditor = function () {
+        if (docDeleteKeyHandler) {
+            document.removeEventListener("keydown", docDeleteKeyHandler);
+            docDeleteKeyHandler = null;
+        }
+        setEditorInitialized(false);
+    };
+
+    window.integratedEditorExportState = function (opts) {
+        return getEditorStateForExport(opts || {});
+    };
+
+    window.integratedEditorExportJson = function (opts) {
+        return JSON.stringify(getEditorStateForExport(opts || {}), null, 2);
+    };
+
+    window.integratedEditorExportAiPrompt = function (opts) {
+        const includeThumb = !!(opts && opts.includeThumb);
+        const stateObj = getEditorStateForExport({ includeThumb });
+        const json = JSON.stringify(stateObj, null, 2);
+        const bgInfo = stateObj.background && stateObj.background.hasImage
+            ? `${stateObj.background.origW}x${stateObj.background.origH}`
+            : "無";
+        return [
+            "你是一個平面排版助理。請依照我提供的版面 JSON 修改排版。",
+            "",
+            "規則：",
+            "- 請只回傳 JSON（不要解釋、不要加 code block）。",
+            "- schema/version 必須保留。",
+            "- layers 只能包含 type=\"text\" 的圖層。",
+            "- box 的 x/y/w/h 請維持 0..1 的相對座標。",
+            "",
+            `背景圖尺寸: ${bgInfo}`,
+            "",
+            "目前狀態 JSON：",
+            json,
+            "",
+            "我的修改指令：",
+            "\"\"\"",
+            "(在這裡寫你的要求)",
+            "\"\"\"",
+        ].join("\n");
+    };
+
+    window.integratedEditorImportJson = function (raw) {
+        return importJson(raw);
+    };
+
+    window.integratedEditorImportState = function (payload) {
+        if (!payload || typeof payload !== "object") return false;
+        const variants = resolveImportedVariants(payload);
+        return applyImportedVariants(variants);
+    };
+
+    window.integratedEditorRunAutoEnhance = function () {
+        if (!el.filterSharpen || !el.filterContrast || !el.filterBrightness) return false;
+        el.filterSharpen.value = "60";
+        el.filterContrast.value = "15";
+        el.filterBrightness.value = "0";
+        applyFilters();
+        return true;
     };
 
 })();

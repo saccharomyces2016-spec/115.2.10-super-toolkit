@@ -29,11 +29,19 @@ class AppState {
       try {
         const module = await import('../../fonts.js');
         this._fonts = module.availableFonts || [];
+        if (typeof window !== 'undefined') {
+          window.availableFonts = this._fonts;
+        }
         this.emit('fonts:loaded', this._fonts);
       } catch (error) {
         console.error('Failed to load fonts:', error);
         this._fonts = [];
+        if (typeof window !== 'undefined') {
+          window.availableFonts = [];
+        }
       }
+    } else if (typeof window !== 'undefined' && !Array.isArray(window.availableFonts)) {
+      window.availableFonts = this._fonts;
     }
     return this._fonts;
   }

@@ -171,8 +171,21 @@
   </main>
 
   <!-- Fonts list produced by update_web_tool.py -->
-  <script src="fonts.js"></script>
-  <script src="ai_editor.js"></script>
+  <script type="module">
+    import { availableFonts } from './fonts.js';
+    window.availableFonts = Array.isArray(availableFonts) ? availableFonts : [];
+    const script = document.createElement('script');
+    script.src = './ai_editor.js';
+    document.body.appendChild(script);
+  </script>
+  <script>
+    const studioMode = new URLSearchParams(window.location.search).get('embedded') === '1';
+    if (studioMode) {
+      document.body.classList.add('embedded-ai');
+      const topbar = document.querySelector('.topbar');
+      if (topbar) topbar.remove();
+    }
+  </script>
 </body>
 
 </html>

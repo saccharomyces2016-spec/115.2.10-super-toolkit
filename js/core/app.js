@@ -5,7 +5,7 @@
 
 import { moduleLoader } from './module-loader.js';
 import { appState } from './state.js';
-import { showToast, isMobile } from './utils.js';
+import { getLocalStorage, isMobile, setLocalStorage, showToast } from './utils.js';
 
 /**
  * 工具分類配置
@@ -24,7 +24,24 @@ const TOOL_CATEGORIES = [
     icon: '📷',
     name: '圖片工具',
     tools: [
-      { id: 'processor', name: '圖片處理', module: 'image-tools', context: { tool: 'processor' } }
+      { id: 'processor', name: '圖片處理', module: 'image-tools', context: { tool: 'processor' } },
+      { id: 'media-intel', name: '媒體智慧分析', module: 'media-intel-tools', context: { tool: 'media-intel' } }
+    ]
+  },
+  {
+    id: 'text',
+    icon: '🅰️',
+    name: '文字工具',
+    tools: [
+      { id: 'font-workbench', name: '字體畫廊', module: 'text-tools', context: { tool: 'font-gallery' } }
+    ]
+  },
+  {
+    id: 'network',
+    icon: '📶',
+    name: '網路工具',
+    tools: [
+      { id: 'network-auto-inventory', name: '本機全自動盤點（CLI）', module: 'network-auto-tools', context: { tool: 'network-auto-inventory' } }
     ]
   },
   {
@@ -45,6 +62,14 @@ const TOOL_CATEGORIES = [
       { id: 'merge', name: 'PDF 合併', module: 'pdf-tools', context: { tool: 'merge' } },
       { id: 'split', name: 'PDF 拆分', module: 'pdf-tools', context: { tool: 'split' } },
       { id: 'images-to-pdf', name: '圖片轉 PDF', module: 'pdf-tools', context: { tool: 'images-to-pdf' } }
+    ]
+  },
+  {
+    id: 'system',
+    icon: '⚙️',
+    name: '系統設定',
+    tools: [
+      { id: 'ai-settings', name: 'AI 設定', module: 'ai-settings', context: { tool: 'ai-settings' } }
     ]
   }
 ];
@@ -238,14 +263,14 @@ class App {
     const requestedMode = (query.get('mode') || '').trim();
     const [category, toolId] = path.split('/');
 
-    const toolAlias = {
+    const toolAlias = category === 'design' ? {
       'font-gallery': 'studio',
       'image-editor': 'studio'
-    };
-    const legacyModeAlias = {
+    } : {};
+    const legacyModeAlias = category === 'design' ? {
       'font-gallery': 'font',
       'image-editor': 'editor'
-    };
+    } : {};
     const resolvedToolId = toolAlias[toolId] || toolId;
     const resolvedMode = requestedMode || legacyModeAlias[toolId] || (this.contextToolMode(toolId) || 'editor');
     const normalizedMode = this.normalizeMode(resolvedMode);
@@ -327,8 +352,10 @@ class App {
   }
 
   normalizeMode(mode) {
-    if (mode === 'font') return 'font';
-    if (mode === 'editor') return 'editor';
+    const normalized = String(mode || '').trim().toLowerCase();
+    if (normalized === 'font') return 'font';
+    if (normalized === 'editor') return 'editor';
+    if (normalized === 'ai') return 'ai';
     return 'editor';
   }
 
@@ -498,16 +525,23 @@ class App {
   setupSidebarCollapse() {
     const collapseBtn = document.getElementById('sidebarCollapseBtn');
     const sidebar = document.getElementById('sidebar');
+    const appContainer = document.querySelector('.app-container');
 
     if (collapseBtn && sidebar) {
+      const persistedCollapsed = !!getLocalStorage('sidebarCollapsed', false);
+      sidebar.classList.toggle('collapsed', persistedCollapsed);
+      if (appContainer) appContainer.classList.toggle('sidebar-collapsed', persistedCollapsed);
+      collapseBtn.textContent = persistedCollapsed ? '▶' : '◀';
+      collapseBtn.title = persistedCollapsed ? '展開側邊欄' : '縮小側邊欄';
+
       collapseBtn.addEventListener('click', () => {
         sidebar.classList.toggle('collapsed');
         const isCollapsed = sidebar.classList.contains('collapsed');
+        if (appContainer) appContainer.classList.toggle('sidebar-collapsed', isCollapsed);
         collapseBtn.textContent = isCollapsed ? '▶' : '◀';
         collapseBtn.title = isCollapsed ? '展開側邊欄' : '縮小側邊欄';
 
-        // 保存狀態 (可選)
-        // localStorage.setItem('sidebarCollapsed', isCollapsed);
+        setLocalStorage('sidebarCollapsed', isCollapsed);
       });
     }
   }

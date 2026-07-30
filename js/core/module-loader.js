@@ -20,6 +20,10 @@ export const MODULE_CONFIG = {
     path: '../modules/image-tools.js',
     dependencies: []
   },
+  'media-intel-tools': {
+    path: '../modules/media-intel-tools.js',
+    dependencies: []
+  },
   'pdf-tools': {
     path: '../modules/pdf-tools.js',
     dependencies: [
@@ -34,16 +38,16 @@ export const MODULE_CONFIG = {
     path: '../modules/text-tools.js',
     dependencies: []
   },
+  'network-tools': {
+    path: '../modules/network-tools.js',
+    dependencies: []
+  },
+  'network-auto-tools': {
+    path: '../modules/network-auto-tools.js',
+    dependencies: []
+  },
   'design-tools': {
     path: '../modules/design-tools.js',
-    dependencies: []
-  },
-  'color-tools': {
-    path: '../modules/color-tools.js',
-    dependencies: []
-  },
-  'ai-tools': {
-    path: '../modules/ai-tools.js',
     dependencies: []
   },
   'ai-settings': {
@@ -104,8 +108,49 @@ export class ModuleLoader {
         await this.ensureDependencies(config.dependencies);
       }
 
-      // 動態import模組 (加入時間戳記避免緩存)
-      const module = await import(config.path + '?v=' + new Date().getTime());
+      // 動態 import 模組（多組路徑回退，盡量避開快取與路由差異造成的載入失敗）
+      let module = null;
+      const candidates = [];
+      const now = Date.now();
+      const addCandidate = (value) => {
+        if (!value) {
+          return;
+        }
+        const plain = String(value).trim();
+        if (!plain || candidates.includes(plain)) {
+          return;
+        }
+        candidates.push(plain);
+        candidates.push(`${plain}?v=${now}`);
+      };
+
+      addCandidate(config.path);
+      // 針對巢狀路徑與快取策略再加一組絕對位址候選
+      try {
+        addCandidate(new URL(config.path, import.meta.url).pathname);
+      } catch (_err) {
+        // 忽略 URL 轉換失敗
+      }
+
+      // 補充 wrapper fallback（若仍有舊版入口引用到資料夾 index 時）
+      if (config.path.includes('network-tools/index.js')) {
+        addCandidate('../modules/network-tools.js');
+      }
+
+      let importError = null;
+      for (const candidate of candidates) {
+        try {
+          module = await import(candidate);
+          break;
+        } catch (err) {
+          importError = err;
+        }
+      }
+
+      if (!module) {
+        console.warn(`Dynamic import failed for ${config.path}`, importError);
+        throw importError || new Error(`Dynamic import failed: ${config.path}`);
+      }
 
       // 初始化模組
       if (typeof module.init === 'function') {

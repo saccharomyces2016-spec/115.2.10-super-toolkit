@@ -30,10 +30,11 @@
 /* 3-Column Layout */
 .ie-layout {
   display: grid;
-  grid-template-columns: 260px 1fr 300px;
+  grid-template-columns: minmax(240px, 280px) minmax(0, 1fr) minmax(320px, 380px);
   /* Left | Center | Right */
   width: 100%;
   height: 100%;
+  transition: grid-template-columns 0.22s ease;
 }
 
 /* --- Left Panel: Assets & Layers --- */
@@ -43,6 +44,16 @@
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  min-width: 0;
+}
+
+.integrated-editor-host.ie-left-collapsed .ie-layout {
+  grid-template-columns: 0 minmax(0, 1fr) minmax(320px, 380px);
+}
+
+.integrated-editor-host.ie-left-collapsed .ie-panel-left {
+  border-right: 0;
+  overflow: hidden;
 }
 
 /* --- Center: Canvas Stage --- */
@@ -54,6 +65,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  min-width: 0;
 }
 
 .ie-drop-hint {
@@ -87,9 +99,15 @@
 }
 
 .ie-canvas-wrap canvas {
-  max-width: 100%;
+  max-width: calc(100% - 8px);
+  max-height: calc(100vh - 260px);
   height: auto;
   box-shadow: 0 5px 20px rgba(0, 0, 0, 0.5);
+}
+
+.ie-panel-right {
+  min-width: 0;
+  overflow-y: auto;
 }
 
 .ie-footer {
@@ -187,6 +205,37 @@
   font-size: 12px;
   color: var(--ie-muted);
   margin-bottom: 4px;
+}
+
+.ie-font-preview-block {
+  margin-top: 8px;
+}
+
+.ie-font-preview-card {
+  margin-top: 8px;
+  border: 1px solid rgba(80, 160, 255, 0.4);
+  border-radius: 10px;
+  min-height: 120px;
+  padding: 12px;
+  background: radial-gradient(circle at 20% 0%, rgba(35, 57, 96, 0.6) 0%, rgba(15, 19, 31, 0.95) 62%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.ie-font-preview-text {
+  width: 100%;
+  font-size: 42px;
+  line-height: 1.2;
+  color: #eef4ff;
+  word-break: break-word;
+}
+
+.ie-font-preview-meta {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #8fa3bf;
 }
 
 .ie-chk {
@@ -294,5 +343,13 @@
 @media (max-width: 900px) {
   .ie-layout {
     grid-template-columns: 1fr;
+  }
+
+  .integrated-editor-host.ie-left-collapsed .ie-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .ie-canvas-wrap canvas {
+    max-height: calc(100vh - 320px);
   }
 }

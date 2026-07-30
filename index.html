@@ -195,7 +195,7 @@
         <span class="bottom-nav-icon" id="bottomThemeIcon">🌙</span>
         <span class="bottom-nav-label">主題</span>
       </button>
-      <a href="ai_editor.html" class="bottom-nav-item" target="_blank">
+      <a href="#design/studio?mode=ai" class="bottom-nav-item">
         <span class="bottom-nav-icon">🤖</span>
         <span class="bottom-nav-label">AI</span>
       </a>
@@ -257,13 +257,11 @@
       });
     }
 
-    // 設定按鈕事件（暫時顯示提示）
+    // 設定按鈕事件：統一導向側欄 AI 設定模組
     const settingsBtn = document.getElementById('settingsBtn');
     if (settingsBtn) {
       settingsBtn.addEventListener('click', () => {
-        import('./js/core/utils.js').then(({ showToast }) => {
-          showToast('設定功能開發中...', 'info');
-        });
+        window.location.hash = '#system/ai-settings';
       });
     }
 
